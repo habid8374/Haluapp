@@ -1302,7 +1302,9 @@ def finanzas_mercadopago_webhook(request):
                 )
                 return HttpResponse("Institucion inconsistente", status=400)
 
-            if PagoRegistrado.objects.filter(referencia_transaccion=str(payment_id)).exists():
+            if PagoRegistrado.objects.filter(
+                referencia_transaccion=str(payment_id), institucion=institucion_del_pago
+            ).exists():
                 logger.info(f"Webhook Finanzas: pago {payment_id} ya registrado (idempotencia).")
                 return HttpResponse(status=200)
 
@@ -1322,7 +1324,9 @@ def finanzas_mercadopago_webhook(request):
                 )
                 return HttpResponse("Cuenta no encontrada", status=200)
 
-            if not PagoRegistrado.objects.filter(referencia_transaccion=str(payment_id)).exists():
+            if not PagoRegistrado.objects.filter(
+                referencia_transaccion=str(payment_id), institucion=institucion_del_pago
+            ).exists():
                 # Validar que el monto pagado corresponde al saldo pendiente (tolerancia $1)
                 monto_mp = Decimal(str(payment_info.get('transaction_amount', 0)))
                 saldo = cuenta.saldo_pendiente
@@ -1393,6 +1397,17 @@ class CuentaPorCobrarEstudianteCreateView(LoginRequiredMixin, PermissionRequired
         kwargs = super().get_form_kwargs()
         kwargs['request'] = self.request
         return kwargs
+
+    def get_initial(self):
+        # La URL incluye el estudiante (crear/para/<estudiante_id>/); lo usamos
+        # solo para preseleccionar el campo del formulario, que ya filtra su
+        # queryset por institución — no se puede preseleccionar un estudiante
+        # de otro colegio.
+        initial = super().get_initial()
+        estudiante_id = self.kwargs.get('estudiante_id')
+        if estudiante_id:
+            initial['estudiante'] = estudiante_id
+        return initial
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)

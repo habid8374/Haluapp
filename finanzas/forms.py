@@ -331,9 +331,22 @@ class CuentaPorCobrarEstudianteForm(forms.ModelForm):
 
     class Meta:
         model = CuentaPorCobrarEstudiante
-        exclude = [
-            'estudiante', 'concepto_pago', 'monto_asignado', 
-            'fecha_vencimiento_especifica', 'observaciones_internas', 'institucion'
+        # ⚠️ Antes esta lista estaba en `exclude`, con el efecto contrario al
+        # buscado: en vez de limitar el formulario a estos 6 campos, los
+        # EXCLUÍA y dejaba editables todos los demás campos del modelo
+        # (aspirante, estado, año, mes, mercadopago_preference_id, etc.),
+        # sin ningún filtro por institución — permitía asignar una cuenta
+        # de cobro a un aspirante de OTRO colegio y, al registrar el pago,
+        # matricularlo ahí. `fields` es lo correcto: solo estos 6 son
+        # editables desde este formulario (coincide con los widgets/labels
+        # de abajo y con lo que usan __init__/clean más adelante).
+        # 'institucion' NO va aquí: el campo del modelo es editable=False (se
+        # inyecta siempre desde la vista) y Django rechaza con FieldError un
+        # campo no editable listado explícitamente en `fields`. Ya se
+        # descarta también en __init__ con self.fields.pop('institucion', None).
+        fields = [
+            'estudiante', 'concepto_pago', 'monto_asignado',
+            'fecha_vencimiento_especifica', 'observaciones_internas',
         ]
         widgets = {
             'estudiante': forms.Select(attrs={'class': 'form-select'}),

@@ -720,10 +720,14 @@ class PagoRegistrado(models.Model):
             ("puede_eliminar_pago", "Puede eliminar pagos registrados"),
         ]
         constraints = [
+            # Por institución, no global: dos colegios distintos son clientes
+            # de Mercado Pago independientes y pueden recibir ids/referencias
+            # que coincidan por casualidad (o un dato manual mal puesto en un
+            # colegio) sin que eso deba bloquear el pago real del otro colegio.
             models.UniqueConstraint(
-                fields=['referencia_transaccion'],
+                fields=['institucion', 'referencia_transaccion'],
                 condition=models.Q(referencia_transaccion__isnull=False) & ~models.Q(referencia_transaccion=''),
-                name='unique_referencia_transaccion_non_empty',
+                name='unique_referencia_transaccion_non_empty_por_institucion',
             )
         ]
         indexes = [

@@ -215,6 +215,17 @@ def get_filtered_queryset(model, request_user, base_queryset=None):
         return queryset.filter(institucion=request_user.institucion_asociada)
     return model.objects.none()
 
+def _filtrar_contenido_de_curso_por_docente(queryset, request_user):
+    """Para modelos con un FK/ruta 'curso' (Deber, ActividadCalificable): si el
+    usuario es docente (no coordinador/administrador/superusuario), restringe
+    a solo el contenido de los cursos donde él mismo está en
+    'docentes_asignados'. Evita que un docente edite o borre tareas/actividades
+    de un curso de OTRO docente del mismo colegio.
+    """
+    if getattr(request_user, 'rol', '') == 'docente':
+        return queryset.filter(curso__docentes_asignados__usuario=request_user)
+    return queryset
+
 def get_current_institution(request_user):
     if request_user.is_superuser:
         return InstitucionEducativa.objects.first()
@@ -717,7 +728,14 @@ class GradoUpdateView(LoginRequiredMixin, PermissionRequiredMixin, UpdateView):
     def get_queryset(self): return get_filtered_queryset(self.model, self.request.user)
     def get_context_data(self, **kwargs): context = super().get_context_data(**kwargs); context['titulo_formulario'] = "Editar Grado"; return context
     def get_form_kwargs(self): kwargs = super().get_form_kwargs(); kwargs['request'] = self.request; return kwargs
-    def form_valid(self, form): messages.success(self.request, "Grado actualizado exitosamente."); return super().form_valid(form)
+    def form_valid(self, form):
+        # Igual que en GradoCreateView: forzamos la institución del usuario para
+        # que nadie pueda, manipulando el campo oculto del formulario, mover un
+        # grado (con sus estudiantes y cursos) a otro colegio.
+        if not self.request.user.is_superuser:
+            form.instance.institucion = self.request.user.institucion_asociada
+        messages.success(self.request, "Grado actualizado exitosamente.")
+        return super().form_valid(form)
 
 class GradoDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView):
     model = Grado; template_name = 'gestion_academica/grado_confirmar_eliminar.html'; success_url = reverse_lazy('gestion_academica:lista_grados'); context_object_name = 'grado'; permission_required = 'gestion_academica.delete_grado'
@@ -2051,7 +2069,8 @@ class ActividadCalificableUpdateView(LoginRequiredMixin, PermissionRequiredMixin
 
     def get_queryset(self):
         base_queryset = super().get_queryset()
-        return get_filtered_queryset(self.model, self.request.user, base_queryset)
+        qs = get_filtered_queryset(self.model, self.request.user, base_queryset)
+        return _filtrar_contenido_de_curso_por_docente(qs, self.request.user)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -2076,11 +2095,12 @@ class ActividadCalificableDeleteView(LoginRequiredMixin, PermissionRequiredMixin
 
     def get_queryset(self):
         base_queryset = super().get_queryset()
-        return get_filtered_queryset(self.model, self.request.user, base_queryset)
+        qs = get_filtered_queryset(self.model, self.request.user, base_queryset)
+        return _filtrar_contenido_de_curso_por_docente(qs, self.request.user)
 
     def delete(self, request, *args, **kwargs):
         actividad_eliminada = self.get_object()
-        messages.success(request, f"La actividad '{actividad_eliminada.titulo}' ha sido eliminada.") 
+        messages.success(request, f"La actividad '{actividad_eliminada.titulo}' ha sido eliminada.")
         return super().delete(request, *args, **kwargs)
 
     def get_context_data(self, **kwargs):
@@ -2279,7 +2299,16 @@ class DeberUpdateView(LoginRequiredMixin, PermissionRequiredMixin, UpdateView):
     success_url = reverse_lazy('gestion_academica:lista_deberes')
     permission_required = 'gestion_academica.change_deber'
 
+    def get_queryset(self):
+        base_queryset = super().get_queryset()
+        qs = get_filtered_queryset(self.model, self.request.user, base_queryset)
+        return _filtrar_contenido_de_curso_por_docente(qs, self.request.user)
+
     def form_valid(self, form):
+        # Igual que en DeberCreateView: evitamos que, manipulando el formulario,
+        # se pueda mover el deber a otra institución.
+        if not self.request.user.is_superuser:
+            form.instance.institucion = self.request.user.institucion_asociada
         messages.success(self.request, _("Deber '%(form_cleaned_data_ti)s' actualizado exitosamente.") % {'form_cleaned_data_ti': form.cleaned_data['titulo']}) # CORRECCIÓN: self.request usado para messages
         return super().form_valid(form)
 
@@ -2302,7 +2331,8 @@ class DeberDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView):
 
     def get_queryset(self):
         base_queryset = super().get_queryset()
-        return get_filtered_queryset(self.model, self.request.user, base_queryset)
+        qs = get_filtered_queryset(self.model, self.request.user, base_queryset)
+        return _filtrar_contenido_de_curso_por_docente(qs, self.request.user)
 
     def delete(self, request, *args, **kwargs):
         deber_eliminado = self.get_object()
@@ -2647,11 +2677,15 @@ def registrar_editar_calificacion(request, actividad_pk, estudiante_pk):
             or (curso.enfasis_id and estudiante.enfasis_id != curso.enfasis_id)):
         messages.error(request, "El estudiante no pertenece a este curso o institución.")
         return redirect('gestion_academica:listar_estudiantes_para_calificar', actividad_pk=actividad.pk)
-    
+
+    if request.method == 'POST' and curso.periodo_academico.notas_cerradas and not request.user.is_superuser:
+        messages.error(request, _("Las notas del %(periodo)s están cerradas. No se pueden modificar calificaciones.") % {'periodo': curso.periodo_academico.nombre})
+        return redirect('gestion_academica:listar_estudiantes_para_calificar', actividad_pk=actividad.pk)
+
     calificacion_obj, created = Calificacion.objects.get_or_create(
         actividad_calificable=actividad,
         estudiante=estudiante,
-        defaults={'registrada_por': request.user.docente if hasattr(request.user, 'docente') else None, 'institucion': actividad.institucion} 
+        defaults={'registrada_por': request.user.docente if hasattr(request.user, 'docente') else None, 'institucion': actividad.institucion}
     )
 
     if request.method == 'POST':
@@ -3847,10 +3881,11 @@ def docente_libro_de_notas_por_curso(request, curso_pk):
         if es_coordinador and not request.user.is_superuser:
             messages.warning(request, _("Los coordinadores pueden consultar el libro de notas pero no modificar calificaciones."))
             return redirect('gestion_academica:docente_libro_de_notas_por_curso', curso_pk=curso.pk)
-        # Bloqueo de notas: si el período activo tiene notas cerradas, solo superusuario puede editar
-        _periodo_activo = PeriodoAcademico.objects.filter(institucion=curso.institucion, activo=True).first()
-        if _periodo_activo and _periodo_activo.notas_cerradas and not request.user.is_superuser:
-            messages.error(request, _("Las notas del %(periodo)s están cerradas. No se pueden modificar calificaciones.") % {'periodo': _periodo_activo.nombre})
+        # Bloqueo de notas: si el período DEL CURSO (no necesariamente el
+        # "activo" de la institución) tiene notas cerradas, solo superusuario
+        # puede editar. Un curso puede ser de un período distinto al activo.
+        if curso.periodo_academico.notas_cerradas and not request.user.is_superuser:
+            messages.error(request, _("Las notas del %(periodo)s están cerradas. No se pueden modificar calificaciones.") % {'periodo': curso.periodo_academico.nombre})
             return redirect('gestion_academica:docente_libro_de_notas_por_curso', curso_pk=curso.pk)
         with transaction.atomic():
             calificaciones_a_actualizar = []
@@ -7609,6 +7644,11 @@ class CalificarEntregaView(LoginRequiredMixin, UpdateView):
 
     def form_valid(self, form):
         """Se ejecuta cuando el formulario es válido, antes de guardar."""
+        periodo = self.object.deber.curso.periodo_academico
+        if periodo.notas_cerradas and not self.request.user.is_superuser:
+            messages.error(self.request, _("Las notas del %(periodo)s están cerradas. No se pueden modificar calificaciones.") % {'periodo': periodo.nombre})
+            return redirect(self.success_url)
+
         # Tu lógica de sincronización se mantiene aquí
         entrega = form.save(commit=False)
         entrega.fecha_calificacion = timezone.now()
@@ -10881,10 +10921,18 @@ def promocion_anual_view(request):
     promoverlos al siguiente grado y generar la matrícula del próximo año.
     """
     user_inst = getattr(request.user, 'institucion_asociada', None)
-    
-    # Lógica para poblar los filtros
-    grados = Grado.objects.filter(institucion=user_inst) if user_inst else Grado.objects.all()
-    periodos = PeriodoAcademico.objects.filter(institucion=user_inst) if user_inst else PeriodoAcademico.objects.all()
+
+    # Lógica para poblar los filtros. Un usuario no superusuario sin
+    # institución asociada no debe ver grados/periodos de otros colegios.
+    if request.user.is_superuser:
+        grados = Grado.objects.all()
+        periodos = PeriodoAcademico.objects.all()
+    elif user_inst:
+        grados = Grado.objects.filter(institucion=user_inst)
+        periodos = PeriodoAcademico.objects.filter(institucion=user_inst)
+    else:
+        grados = Grado.objects.none()
+        periodos = PeriodoAcademico.objects.none()
 
     grado_id = request.GET.get('grado')
     periodo_id = request.GET.get('periodo')
@@ -11111,11 +11159,16 @@ def gestionar_promocion_grados_view(request):
         messages.error(request, "Acceso denegado.")
         return redirect('gestion_academica:inicio_academico')
 
-    # Obtenemos los grados de la institución del usuario
-    grados_qs = Grado.objects.all()
-    if not request.user.is_superuser and user_inst:
-        grados_qs = grados_qs.filter(institucion=user_inst)
-    
+    # Obtenemos los grados de la institución del usuario. Un usuario no
+    # superusuario SIN institución asociada no debe ver ni modificar grados
+    # de ninguna institución (antes caía en Grado.objects.all()).
+    if request.user.is_superuser:
+        grados_qs = Grado.objects.all()
+    elif user_inst:
+        grados_qs = Grado.objects.filter(institucion=user_inst)
+    else:
+        grados_qs = Grado.objects.none()
+
     # Ordenar por el orden pedagógico real (campo 'orden'); los grados sin
     # orden asignado van al final, y se desempata por nombre.
     grados_qs = grados_qs.order_by(F('orden').asc(nulls_last=True), 'nombre')
@@ -11812,6 +11865,12 @@ def guardar_libro_notas_api_view(request, curso_pk):
         curso = get_object_or_404(get_filtered_queryset(Curso, request.user), pk=curso_pk)
         if not curso.docentes_asignados.filter(pk=user.docente.pk).exists():
             return Response({'error': 'No tienes permiso para guardar notas en este curso.'}, status=403)
+
+        if curso.periodo_academico.notas_cerradas and not user.is_superuser:
+            return Response(
+                {'error': f'Las notas del {curso.periodo_academico.nombre} están cerradas. No se pueden modificar calificaciones.'},
+                status=403,
+            )
 
         # request.data contiene el JSON que envía la app
         calificaciones_data = request.data
@@ -13740,9 +13799,11 @@ def eliminar_area_academica(request, pk):
     return redirect('gestion_academica:listar_areas_academicas')    
 
 @login_required
-# Te recomiendo crear un permiso específico para esta acción tan delicada
-# @permission_required('gestion_academica.can_graduate_students', raise_exception=True)
 def proceso_graduacion_view(request):
+    rol = getattr(request.user, 'rol', '') or ''
+    if not request.user.is_superuser and rol not in ('coordinador', 'administrador'):
+        raise PermissionDenied("No tienes permiso para graduar estudiantes.")
+
     institucion = request.user.institucion_asociada
     
     # Busca el último grado de la institución (ej: "Once", "11°", etc.)
@@ -17192,8 +17253,11 @@ class OptimizadorHorariosView(LoginRequiredMixin, View):
         return render(request, self.template_name, context)
 
     def post(self, request, *args, **kwargs):
+        if not request.user.is_staff or request.user.rol not in ['coordinador', 'administrador']:
+            raise PermissionDenied("No tienes permiso para acceder a esta herramienta.")
+
         periodo_activo = PeriodoAcademico.objects.filter(institucion=request.user.institucion_asociada, activo=True).first()
-        
+
         # --- INICIO DE LA CORRECCIÓN ---
         # Leemos el cuerpo de la petición y lo decodificamos como JSON
         try:
@@ -17205,6 +17269,9 @@ class OptimizadorHorariosView(LoginRequiredMixin, View):
 
         if not periodo_activo or not grado_pk:
             return JsonResponse({'status': 'error', 'message': 'Falta el periodo activo o el grado.'}, status=400)
+
+        if not Grado.objects.filter(pk=grado_pk, institucion=request.user.institucion_asociada).exists():
+            return JsonResponse({'status': 'error', 'message': 'Grado no encontrado.'}, status=404)
 
         task = generar_propuesta_horario_task.delay(
             periodo_pk=periodo_activo.pk, 
@@ -17219,7 +17286,11 @@ class GuardarHorarioView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
-        if not request.user.is_staff:
+        if not request.user.is_staff or request.user.rol not in ['coordinador', 'administrador']:
+            raise PermissionDenied
+
+        institucion = request.user.institucion_asociada
+        if not institucion:
             raise PermissionDenied
 
         try:
@@ -17231,9 +17302,15 @@ class GuardarHorarioView(APIView):
             if not all([horario_data, periodo_pk, grado_pk]):
                 return Response({'status': 'error', 'message': 'Faltan datos (horario, periodo o grado).'}, status=400)
 
+            if not PeriodoAcademico.objects.filter(pk=periodo_pk, institucion=institucion).exists() or \
+               not Grado.objects.filter(pk=grado_pk, institucion=institucion).exists():
+                return Response({'status': 'error', 'message': 'Periodo o grado no encontrado.'}, status=404)
+
             with transaction.atomic():
-                # Borramos solo los bloques del grado y periodo específicos
-                cursos_del_grado = Curso.objects.filter(periodo_academico_id=periodo_pk, grado_id=grado_pk)
+                # Borramos solo los bloques del grado y periodo específicos de ESTA institución
+                cursos_del_grado = Curso.objects.filter(
+                    periodo_academico_id=periodo_pk, grado_id=grado_pk, institucion=institucion
+                )
                 BloqueHorario.objects.filter(curso__in=cursos_del_grado).delete()
 
                 # --- INICIO DE LA CORRECCIÓN CLAVE ---

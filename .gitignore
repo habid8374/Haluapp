@@ -29,3 +29,6 @@ Thumbs.db
 .vscode/
 .idea/.claude/worktrees/
 django-insecure
+
+# Claude Code personal settings (not shared with the team)
+.claude/settings.local.json

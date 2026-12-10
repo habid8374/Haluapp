@@ -1640,10 +1640,37 @@ def mercadopago_webhook(request):
         # 502 hace que MP reintente (queremos eso si el problema es transitorio).
         return HttpResponse("Error consultando MP", status=502)
 
-    if payment_info.get("status") != "approved":
+    _status_mp = payment_info.get("status")
+    if _status_mp in ("refunded", "charged_back"):
+        # Reembolso o contracargo de un pago de inscripción/matrícula ya
+        # registrado: igual que en el webhook de Finanzas, anulamos el
+        # PagoRegistrado para que el saldo vuelva a quedar pendiente. No
+        # revertimos automáticamente la matrícula/activación del aspirante
+        # (eso es una decisión administrativa del colegio, no algo que el
+        # sistema deba hacer solo con un webhook).
+        pago_a_anular = PagoRegistrado.objects.filter(
+            referencia_transaccion=str(payment_id), institucion=institucion, anulado=False,
+        ).first()
+        if pago_a_anular:
+            pago_a_anular.anulado = True
+            pago_a_anular.anulado_en = timezone.now()
+            pago_a_anular.anulado_motivo = f"Reembolso/contracargo Mercado Pago (estado: {_status_mp})"
+            pago_a_anular.save(update_fields=["anulado", "anulado_en", "anulado_motivo"])
+            logger.info(
+                "Webhook MP (admisiones): pago %s anulado por %s para institución %s.",
+                payment_id, _status_mp, institucion.id,
+            )
         evento.estado_http_devuelto = 200
         evento.procesado_ok = True
-        evento.error_mensaje = f"Pago en estado '{payment_info.get('status')}', sin acción."
+        evento.error_mensaje = f"Pago en estado '{_status_mp}': PagoRegistrado anulado." if pago_a_anular else f"Pago en estado '{_status_mp}', sin PagoRegistrado previo que anular."
+        evento.fecha_procesamiento = timezone.now()
+        evento.save(update_fields=["estado_http_devuelto", "procesado_ok", "error_mensaje", "fecha_procesamiento"])
+        return HttpResponse(status=200)
+
+    if _status_mp != "approved":
+        evento.estado_http_devuelto = 200
+        evento.procesado_ok = True
+        evento.error_mensaje = f"Pago en estado '{_status_mp}', sin acción."
         evento.fecha_procesamiento = timezone.now()
         evento.save(update_fields=["estado_http_devuelto", "procesado_ok", "error_mensaje", "fecha_procesamiento"])
         return HttpResponse(status=200)

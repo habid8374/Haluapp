@@ -789,13 +789,14 @@ def resultado_intento(request, pk):
     institucion = _get_institucion(request)
     intento = get_object_or_404(IntentoSimulacro, pk=pk, institucion=institucion)
 
-    # Verificar acceso: el estudiante solo ve su propio intento
-    if _es_estudiante(request.user) and (not estudiante or intento.estudiante != estudiante):
+    # Verificar acceso: solo el propio estudiante (cualquiera que no sea docente/coordinador)
+    # puede ver su intento; nunca el de otro.
+    if not _es_docente_o_coordinador(request.user) and (not estudiante or intento.estudiante != estudiante):
         messages.error(request, _("No tienes acceso a este resultado."))
         return redirect('simulacros:simulacros_estudiante')
 
     respuestas = intento.respuestas.select_related(
-        'pregunta', 'opcion_elegida', 'pregunta__opcion_correcta'
+        'pregunta', 'opcion_elegida'
     ).prefetch_related('pregunta__opciones').order_by('pregunta__pk')
 
     return render(request, 'simulacros/resultado_intento.html', {
