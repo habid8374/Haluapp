@@ -73,7 +73,7 @@ from ..utils import (
 import pandas as pd 
 import datetime
 from datetime import date, datetime, time
-from decimal import Decimal, Inexact, ROUND_HALF_UP
+from decimal import Decimal, Inexact, InvalidOperation, ROUND_HALF_UP
 from django.utils import timezone
 from django.utils.formats import date_format
 from django.http import JsonResponse
@@ -2572,33 +2572,59 @@ def realizar_entrega_deber(request, deber_pk):
     )
 
     esta_vencido = timezone.now().date() > deber.fecha_entrega
-    if esta_vencido and not entrega_obj.archivo_adjunto_estudiante:
-        messages.warning(request, _("La fecha límite para '%(titulo)s' ya ha pasado.") % {'titulo': deber.titulo})
-        return redirect('gestion_academica:dashboard_estudiante')
 
     if request.method == 'POST':
+        # Capturado ANTES de construir el form: Django rellena self.instance
+        # con los datos nuevos durante is_valid()/full_clean(), así que después
+        # de eso entrega_obj.archivo_adjunto_estudiante ya sería el archivo
+        # NUEVO, no el que hay que borrar.
+        archivo_anterior = entrega_obj.archivo_adjunto_estudiante if entrega_obj.archivo_adjunto_estudiante else None
+
         form = EntregaDeberForm(request.POST, request.FILES, instance=entrega_obj, request=request)
+        # Guardamos una bandera para saber si se subió un archivo nuevo
+        archivo_nuevo_subido = 'archivo_adjunto_estudiante' in request.FILES
+        # Bloqueo real de fecha límite: antes solo se bloqueaba si NUNCA se
+        # había subido nada — una vez subido el primer archivo, se podía
+        # reemplazar indefinidamente después del plazo, sin aviso.
+        if esta_vencido and archivo_nuevo_subido:
+            messages.warning(request, _("La fecha límite para '%(titulo)s' ya pasó. No puedes subir ni reemplazar el archivo después del plazo.") % {'titulo': deber.titulo})
+            return redirect('gestion_academica:dashboard_estudiante')
         if form.is_valid():
             entrega_guardada = form.save(commit=False)
-            
-            # --- INICIO DE LA MODIFICACIÓN ---
-            # Guardamos una bandera para saber si se subió un archivo nuevo
-            archivo_nuevo_subido = 'archivo_adjunto_estudiante' in request.FILES
+
             if archivo_nuevo_subido:
                 entrega_guardada.fecha_entrega_real = timezone.now()
-            
-            entrega_guardada.save()
-            
+
+            try:
+                # update_fields: esta vista es exclusiva del estudiante (nunca
+                # del docente), así que solo debe escribir SUS columnas. Sin
+                # esto, un save() normal reescribe TODAS las columnas del
+                # modelo con el snapshot en memoria — si el docente calificó
+                # la entrega justo en esa ventana, su nota recién guardada se
+                # pierde silenciosamente.
+                entrega_guardada.save(update_fields=['archivo_adjunto_estudiante', 'comentarios_estudiante', 'fecha_entrega_real'])
+            except Exception:
+                logger.exception("Fallo al guardar la entrega del deber %s (estudiante %s).", deber.pk, estudiante_actual.pk)
+                messages.error(request, _("No se pudo guardar tu entrega en este momento. Vuelve a intentarlo en unos minutos; tus comentarios no se perdieron, vuelve a escribirlos si es necesario."))
+                return redirect('gestion_academica:realizar_entrega_deber', deber_pk=deber.pk)
+
+            # Solo después de que el archivo nuevo se subió y guardó con
+            # éxito, borramos el anterior en R2/S3 (AWS_S3_FILE_OVERWRITE=False
+            # hace que, sin esto, cada reemplazo deje el archivo previo
+            # huérfano para siempre).
+            if archivo_nuevo_subido and archivo_anterior and archivo_anterior.name != entrega_guardada.archivo_adjunto_estudiante.name:
+                archivo_anterior.delete(save=False)
+
             # Si se subió un archivo, llamamos a la tarea de análisis de plagio.
             if archivo_nuevo_subido:
                 analizar_plagio_tarea_task.delay(entrega_guardada.id)
-            
-            # Cambiamos el mensaje para notificar al estudiante
+
             messages.success(request, _("Entrega para '%(titulo)s' guardada. HALU la analizará para asegurar su originalidad.") % {'titulo': deber.titulo})
-            # --- FIN DE LA MODIFICACIÓN ---
-            
             return redirect('gestion_academica:dashboard_estudiante')
     else:
+        if esta_vencido and not entrega_obj.archivo_adjunto_estudiante:
+            messages.warning(request, _("La fecha límite para '%(titulo)s' ya ha pasado.") % {'titulo': deber.titulo})
+            return redirect('gestion_academica:dashboard_estudiante')
         form = EntregaDeberForm(instance=entrega_obj, request=request)
 
     if entrega_obj.archivo_adjunto_estudiante:
@@ -2689,22 +2715,22 @@ def registrar_editar_calificacion(request, actividad_pk, estudiante_pk):
     )
 
     if request.method == 'POST':
-        form = CalificacionForm(request.POST, instance=calificacion_obj)
+        form = CalificacionForm(request.POST, instance=calificacion_obj, request=request)
         if form.is_valid():
             calificacion_guardada = form.save(commit=False)
             calificacion_guardada.actividad_calificable = actividad
             calificacion_guardada.estudiante = estudiante
             if hasattr(request.user, 'docente'):
                 calificacion_guardada.registrada_por = request.user.docente
-            if not calificacion_guardada.institucion:
-                calificacion_guardada.institucion = actividad.institucion
+            # Nunca confiar en el valor de institución del POST: siempre la de la actividad.
+            calificacion_guardada.institucion = actividad.institucion
             calificacion_guardada.save()
             messages.success(request, f"Calificación para {estudiante.usuario.get_full_name()} en '{actividad.titulo}' guardada exitosamente.")
             return redirect('gestion_academica:listar_estudiantes_para_calificar', actividad_pk=actividad.pk)
         else:
             messages.error(request, "Error al guardar la calificación. Por favor, revisa el formulario.")
     else:
-        form = CalificacionForm(instance=calificacion_obj)
+        form = CalificacionForm(instance=calificacion_obj, request=request)
     
     context = {'form': form, 'actividad': actividad, 'estudiante': estudiante, 'titulo_formulario': f"Calificar a {estudiante.usuario.get_full_name()} en '{actividad.titulo}'"}
     return render(request, 'gestion_academica/calificacion_formulario.html', context)
@@ -3898,23 +3924,28 @@ def docente_libro_de_notas_por_curso(request, curso_pk):
                     if nota_str is not None and nota_str.strip() != '':
                         try:
                             valor_nota = Decimal(nota_str.replace(',', '.'))
-                            calificacion_existente = Calificacion.objects.filter(estudiante=estudiante, actividad_calificable=actividad).first()
-                            
-                            if calificacion_existente:
-                                if calificacion_existente.valor_numerico != valor_nota:
-                                    calificacion_existente.valor_numerico = valor_nota
-                                    calificaciones_a_actualizar.append(calificacion_existente)
-                                    calificaciones_ids_para_revisar.append(calificacion_existente.id)
-                            else:
-                                calificaciones_a_crear_temp.append(
-                                    Calificacion(
-                                        estudiante=estudiante, actividad_calificable=actividad,
-                                        valor_numerico=valor_nota, registrada_por=request.user.docente,
-                                        institucion=curso.institucion
-                                    )
-                                )
-                        except (ValueError, Inexact):
+                        except (ValueError, Inexact, InvalidOperation):
                             messages.warning(request, _("El valor '%(nota_str)s' para %(estudiante)s no es una nota válida.") % {'nota_str': nota_str, 'estudiante': estudiante})
+                            continue
+                        if valor_nota < 0 or valor_nota > 5:
+                            messages.warning(request, _("La nota '%(nota_str)s' para %(estudiante)s está fuera del rango permitido (0.0 a 5.0) y no se guardó.") % {'nota_str': nota_str, 'estudiante': estudiante})
+                            continue
+
+                        calificacion_existente = Calificacion.objects.filter(estudiante=estudiante, actividad_calificable=actividad).first()
+
+                        if calificacion_existente:
+                            if calificacion_existente.valor_numerico != valor_nota:
+                                calificacion_existente.valor_numerico = valor_nota
+                                calificaciones_a_actualizar.append(calificacion_existente)
+                                calificaciones_ids_para_revisar.append(calificacion_existente.id)
+                        else:
+                            calificaciones_a_crear_temp.append(
+                                Calificacion(
+                                    estudiante=estudiante, actividad_calificable=actividad,
+                                    valor_numerico=valor_nota, registrada_por=request.user.docente,
+                                    institucion=curso.institucion
+                                )
+                            )
 
             if calificaciones_a_actualizar:
                 Calificacion.objects.bulk_update(calificaciones_a_actualizar, ['valor_numerico'])
@@ -7649,48 +7680,65 @@ class CalificarEntregaView(LoginRequiredMixin, UpdateView):
             messages.error(self.request, _("Las notas del %(periodo)s están cerradas. No se pueden modificar calificaciones.") % {'periodo': periodo.nombre})
             return redirect(self.success_url)
 
-        # Tu lógica de sincronización se mantiene aquí
-        entrega = form.save(commit=False)
-        entrega.fecha_calificacion = timezone.now()
-        entrega.save()
+        # La nota se valida ANTES de guardar nada, para no dejar la entrega
+        # marcada como "calificada" sin una Calificacion real si el texto no
+        # es un número válido (admite coma decimal, como el resto del sistema).
+        nota_raw = (form.cleaned_data.get('calificacion_obtenida') or '').strip()
+        try:
+            valor_nota = Decimal(nota_raw.replace(',', '.'))
+        except InvalidOperation:
+            messages.error(self.request, _("La nota '%(nota)s' no es un valor numérico válido. Usa un número entre 0.0 y 5.0 (ej: 4.5).") % {'nota': nota_raw})
+            return self.render_to_response(self.get_context_data(form=form))
+        if valor_nota < 0 or valor_nota > 5:
+            messages.error(self.request, _("La nota debe estar entre 0.0 y 5.0."))
+            return self.render_to_response(self.get_context_data(form=form))
 
-        # Categoría (Saber Ser/Hacer…) elegida al crear el deber: define con qué
-        # porcentaje pondera la nota en el boletín. Si es un deber antiguo sin
-        # categoría, caemos a "Tareas" (0%) para no romper — esos no ponderan.
-        tipo_actividad = entrega.deber.tipo_actividad
-        if tipo_actividad is None:
-            tipo_actividad, _creada_tareas = TipoActividad.objects.get_or_create(
-                nombre='Tareas',
-                institucion=self.request.user.institucion_asociada,
-                defaults={'porcentaje': 0}
+        with transaction.atomic():
+            # Tu lógica de sincronización se mantiene aquí
+            entrega = form.save(commit=False)
+            entrega.fecha_calificacion = timezone.now()
+            entrega.save()
+
+            # Categoría (Saber Ser/Hacer…) elegida al crear el deber: define con qué
+            # porcentaje pondera la nota en el boletín. Si es un deber antiguo sin
+            # categoría, caemos a "Tareas" (0%) para no romper — esos no ponderan.
+            tipo_actividad = entrega.deber.tipo_actividad
+            if tipo_actividad is None:
+                tipo_actividad, _creada_tareas = TipoActividad.objects.get_or_create(
+                    nombre='Tareas',
+                    institucion=self.request.user.institucion_asociada,
+                    defaults={'porcentaje': 0}
+                )
+
+            # Enlace determinístico: nunca buscamos por título (eso podía
+            # reutilizar y corromper el peso de una Actividad Calificable
+            # manual ajena con el mismo nombre). Se crea una sola vez por Deber.
+            actividad_calificable = entrega.deber.actividad_calificable
+            if actividad_calificable is None:
+                actividad_calificable = ActividadCalificable.objects.create(
+                    titulo=entrega.deber.titulo,
+                    curso=entrega.deber.curso,
+                    tipo_actividad=tipo_actividad,
+                    descripcion=entrega.deber.descripcion,
+                    institucion=self.request.user.institucion_asociada,
+                )
+                entrega.deber.actividad_calificable = actividad_calificable
+                entrega.deber.save(update_fields=['actividad_calificable'])
+            elif actividad_calificable.tipo_actividad_id != tipo_actividad.id:
+                actividad_calificable.tipo_actividad = tipo_actividad
+                actividad_calificable.save(update_fields=['tipo_actividad'])
+
+            Calificacion.objects.update_or_create(
+                estudiante=entrega.estudiante,
+                actividad_calificable=actividad_calificable,
+                defaults={
+                    'valor_numerico': valor_nota,
+                    'registrada_por': self.request.user.docente,
+                    'observaciones': entrega.comentarios_docente,
+                    'institucion': self.request.user.institucion_asociada
+                }
             )
 
-        actividad_calificable, creada = ActividadCalificable.objects.get_or_create(
-            titulo=entrega.deber.titulo,
-            curso=entrega.deber.curso,
-            defaults={
-                'tipo_actividad': tipo_actividad,
-                'descripcion': entrega.deber.descripcion,
-                'institucion': self.request.user.institucion_asociada
-            }
-        )
-        # Si la actividad ya existía con otra categoría (p. ej. la vieja "Tareas"
-        # 0%), la actualizamos a la del deber para que la nota pondere.
-        if not creada and actividad_calificable.tipo_actividad_id != tipo_actividad.id:
-            actividad_calificable.tipo_actividad = tipo_actividad
-            actividad_calificable.save(update_fields=['tipo_actividad'])
-
-        Calificacion.objects.update_or_create(
-            estudiante=entrega.estudiante,
-            actividad_calificable=actividad_calificable,
-            defaults={
-                'valor_numerico': Decimal(entrega.calificacion_obtenida),
-                'registrada_por': self.request.user.docente,
-                'observaciones': entrega.comentarios_docente,
-                'institucion': self.request.user.institucion_asociada
-            }
-        )
-        
         messages.success(self.request, _("La tarea de %(estudiante)s ha sido calificada y sincronizada.") % {'estudiante': self.object.estudiante})
         return HttpResponseRedirect(self.get_success_url())
 
@@ -11912,7 +11960,12 @@ def guardar_libro_notas_api_view(request, curso_pk):
                             status=400,
                         )
 
-                    valor_nota = Decimal(str(nota_str).replace(',', '.'))
+                    try:
+                        valor_nota = Decimal(str(nota_str).replace(',', '.'))
+                    except (InvalidOperation, ValueError):
+                        return Response({'error': f"La nota '{nota_str}' no es un valor numérico válido."}, status=400)
+                    if valor_nota < 0 or valor_nota > 5:
+                        return Response({'error': f"La nota '{nota_str}' está fuera del rango permitido (0.0 a 5.0)."}, status=400)
 
                     # Usamos update_or_create para eficiencia
                     calificacion_obj, created = Calificacion.objects.update_or_create(
@@ -13823,15 +13876,24 @@ def proceso_graduacion_view(request):
         # Proceso pesado (genera un boletín PDF por egresado y lo archiva).
         # Se ejecuta en SEGUNDO PLANO con Celery para no bloquear la petición
         # ni arriesgar timeout con grados grandes. El usuario recibe una
-        # notificación cuando termina. (transaction.on_commit ya viene del
-        # import de módulo; NO importar transaction localmente aquí.)
-        from ..signals import _delay_seguro
+        # notificación cuando termina.
+        #
+        # No se usa _delay_seguro aquí a propósito: a diferencia de un análisis
+        # de IA opcional, encolar ES toda la acción — si falla (Celery/Redis
+        # caído), no debe mostrarse "éxito" sin que nada vaya a ocurrir nunca.
         from ..tasks import iniciar_proceso_graduacion_task
         _n = estudiantes_a_graduar.count()
-        _inst_id, _grado_id, _user_id = institucion.id, ultimo_grado.id, request.user.pk
-        transaction.on_commit(
-            lambda: _delay_seguro(iniciar_proceso_graduacion_task, _inst_id, _grado_id, _user_id)
-        )
+        try:
+            iniciar_proceso_graduacion_task.delay(institucion.id, ultimo_grado.id, request.user.pk)
+        except Exception:
+            logger.exception("No se pudo iniciar el proceso de graduación (institución %s).", institucion.id)
+            messages.error(
+                request,
+                "No se pudo iniciar el proceso de graduación en este momento. Vuelve a intentarlo en unos minutos; "
+                "si el problema continúa, contacta a soporte."
+            )
+            return redirect('gestion_academica:proceso_graduacion')
+
         messages.success(
             request,
             f"El proceso de graduación de {_n} estudiante(s) ha comenzado en segundo plano. "
@@ -13850,64 +13912,78 @@ def proceso_graduacion_view(request):
 # Esta es la función que hace el trabajo pesado.
 # La separamos para poder convertirla en una tarea de Celery fácilmente en el futuro.
 def graduar_estudiantes(institucion_id, ultimo_grado_id):
+    """Gradúa a todos los estudiantes activos del último grado de la institución.
+
+    Cada estudiante se procesa en su propia transacción: un fallo en uno
+    (p. ej. datos incompletos de ese estudiante) NUNCA aborta el lote
+    completo — se registra y se continúa con los demás. Devuelve un resumen
+    en lenguaje sencillo para que el llamador pueda avisar al usuario sin
+    exponer el texto crudo de ninguna excepción.
+    """
     estudiantes_a_graduar = Estudiante.objects.filter(
         institucion_id=institucion_id,
         grado_actual_id=ultimo_grado_id,
         activo=True
-    )
-    
+    ).select_related('usuario')
+
     año_actual = date.today().year
+    # El boletín final se archiva con el último periodo CERRADO de ESTA
+    # institución en el año en curso — nunca de otra institución (bug corregido:
+    # antes se buscaba el período con fecha_fin más reciente a nivel GLOBAL).
+    periodo_final = PeriodoAcademico.objects.filter(
+        institucion_id=institucion_id, año_escolar=año_actual
+    ).order_by('-fecha_fin').first()
+    if periodo_final is None:
+        logger.warning(
+            "Graduación: no hay ningún periodo académico %s configurado para la institución %s; "
+            "se graduará sin archivar boletín final.",
+            año_actual, institucion_id,
+        )
+
+    resumen = {'total': 0, 'graduados': 0, 'fallidos': []}
 
     for estudiante in estudiantes_a_graduar:
-        with transaction.atomic():
-            egresado, created = Egresado.objects.get_or_create(
-                estudiante=estudiante,
-                defaults={
-                    'año_graduacion': año_actual,
-                    'fecha_egreso': date.today(),
-                }
-            )
-
-            # --- ✅ LÓGICA DE TRANSFERENCIA DE BOLETÍN ---
-            try:
-                # 1. Llama a tu lógica existente para generar el PDF en memoria
-                pdf_buffer = generar_boletin_pdf_en_memoria(estudiante, año_actual)
-                
-                # 2. Crea un nombre de archivo único
-                nombre_archivo = f"boletin_final_{estudiante.pk}_{año_actual}.pdf"
-
-                # 3. Guarda el PDF en el Archivo Histórico del Egresado
-                ArchivoHistorico.objects.create(
-                    egresado=egresado,
-                    tipo_documento='BOL_FINAL',
-                    año_academico=año_actual,
-                    archivo_pdf=ContentFile(pdf_buffer.read(), name=nombre_archivo)
+        resumen['total'] += 1
+        try:
+            with transaction.atomic():
+                egresado, created = Egresado.objects.get_or_create(
+                    estudiante=estudiante,
+                    defaults={
+                        'año_graduacion': año_actual,
+                        'fecha_egreso': date.today(),
+                    }
                 )
-            except Exception as e:
-                # Si la generación del PDF falla, la transacción se revierte
-                raise e
 
-            # --- El resto de la lógica no cambia ---
-            estudiante.activo = False
-            estudiante.save(update_fields=['activo'])
-            
-            if estudiante.usuario:
-                usuario = estudiante.usuario
-                usuario.rol = 'egresado'
-                usuario.save(update_fields=['rol'])
+                if periodo_final is not None:
+                    pdf_buffer = generar_boletin_pdf_en_memoria(estudiante, periodo_final)
+                    nombre_archivo = f"boletin_final_{estudiante.pk}_{año_actual}.pdf"
+                    # get_or_create (no create): si el proceso se encoló dos
+                    # veces (worker reiniciado, doble clic), no duplica el archivo.
+                    ArchivoHistorico.objects.get_or_create(
+                        egresado=egresado,
+                        tipo_documento=ArchivoHistorico.TipoDocumento.BOLETIN_FINAL,
+                        año_academico=año_actual,
+                        defaults={'archivo_pdf': ContentFile(pdf_buffer.read(), name=nombre_archivo)},
+                    )
 
-def tu_vista_actual_de_boletin(request, estudiante_id, año):
-    estudiante = get_object_or_404(get_filtered_queryset(Estudiante, request.user), pk=estudiante_id)
-    
-    try:
-        # Llama a la función centralizada para obtener el PDF
-        pdf_buffer = generar_boletin_pdf_en_memoria(estudiante, año)
-        
-        # Devuelve el PDF en la respuesta HTTP
-        return HttpResponse(pdf_buffer, content_type='application/pdf')
-    
-    except Exception as e:
-        return HttpResponse(f"Error al generar el boletín: {e}", status=500)
+                estudiante.activo = False
+                estudiante.save(update_fields=['activo'])
+
+                if estudiante.usuario:
+                    usuario = estudiante.usuario
+                    usuario.rol = 'egresado'
+                    usuario.save(update_fields=['rol'])
+
+            resumen['graduados'] += 1
+        except Exception:
+            logger.exception(
+                "Graduación: falló el proceso para el estudiante %s (institución %s).",
+                estudiante.pk, institucion_id,
+            )
+            nombre = estudiante.usuario.get_full_name() if estudiante.usuario else f"Estudiante #{estudiante.pk}"
+            resumen['fallidos'].append(nombre)
+
+    return resumen
 
 @login_required
 def portal_egresado_view(request):
@@ -14047,6 +14123,18 @@ def generar_boletin_descriptivo_pdf(request, estudiante_pk, periodo_pk):
     institucion = request.user.institucion_asociada
     estudiante = get_object_or_404(Estudiante, pk=estudiante_pk, institucion=institucion)
     periodo = get_object_or_404(PeriodoAcademico, pk=periodo_pk, institucion=institucion)
+
+    # IDOR: pertenecer a la misma institución no basta — debe ser el propio
+    # estudiante, su familiar, o personal (is_staff) de esa institución.
+    es_el_mismo_estudiante = (request.user.pk == estudiante.usuario_id)
+    es_staff = request.user.is_staff and (
+        request.user.is_superuser
+        or getattr(request.user, 'institucion_asociada_id', None) == estudiante.institucion_id
+    )
+    es_familiar = hasattr(request.user, 'familiar') and request.user.familiar.estudiantes_asociados.filter(pk=estudiante_pk).exists()
+    if not (es_el_mismo_estudiante or es_staff or es_familiar):
+        messages.error(request, "No tienes permiso para ver este boletín.")
+        return redirect('gestion_academica:inicio_academico')
 
     cursos = cursos_visibles_para_estudiante(
         estudiante, periodo, Curso.objects.filter(institucion=institucion)
@@ -14836,8 +14924,15 @@ def boletin_descriptivo_preescolar_pdf(request, estudiante_pk, periodo_pk):
         messages.error(request, "El estudiante o periodo solicitado no es válido.")
         return redirect('gestion_academica:inicio_academico')
 
-    # (Tu lógica de permisos se mantiene)
-    if not (request.user.pk == estudiante.usuario.pk or request.user.is_staff or (hasattr(request.user, 'familiar') and request.user.familiar.estudiantes_asociados.filter(pk=estudiante_pk).exists())):
+    # A01: is_staff por sí solo NO es frontera de institución; exigir misma institución.
+    es_el_mismo_estudiante = (request.user.pk == estudiante.usuario.pk)
+    es_staff = request.user.is_staff and (
+        request.user.is_superuser
+        or getattr(request.user, 'institucion_asociada_id', None) == estudiante.institucion_id
+    )
+    es_familiar = hasattr(request.user, 'familiar') and request.user.familiar.estudiantes_asociados.filter(pk=estudiante_pk).exists()
+
+    if not (es_el_mismo_estudiante or es_staff or es_familiar):
         messages.error(request, "No tienes permiso para ver este boletín.")
         return redirect('gestion_academica:inicio_academico')
 
@@ -17503,14 +17598,19 @@ def publicar_boletines_periodo(request, periodo_pk):
         messages.error(request, f"Primero debes cerrar las notas del {periodo.nombre} antes de publicar sus boletines.")
         return redirect('gestion_academica:lista_periodos')
 
-    if periodo.boletines_publicados:
-        messages.warning(request, f"Los boletines del {periodo.nombre} ya están publicados.")
-        return redirect('gestion_academica:lista_periodos')
-
     from django.utils import timezone as _tz
-    periodo.boletines_publicados = True
-    periodo.fecha_publicacion_boletines = _tz.now()
-    periodo.save(update_fields=['boletines_publicados', 'fecha_publicacion_boletines'])
+    with transaction.atomic():
+        # select_for_update evita que dos clics casi simultáneos (o dos
+        # pestañas) pasen ambos la validación y encolen notificaciones
+        # duplicadas a todas las familias.
+        periodo = PeriodoAcademico.objects.select_for_update().get(pk=periodo.pk)
+        if periodo.boletines_publicados:
+            messages.warning(request, f"Los boletines del {periodo.nombre} ya están publicados.")
+            return redirect('gestion_academica:lista_periodos')
+
+        periodo.boletines_publicados = True
+        periodo.fecha_publicacion_boletines = _tz.now()
+        periodo.save(update_fields=['boletines_publicados', 'fecha_publicacion_boletines'])
 
     from gestion_academica.tasks_notificaciones import notificar_boletin_disponible
     estudiantes = Estudiante.objects.filter(institucion=institucion, activo=True).values_list('pk', flat=True)

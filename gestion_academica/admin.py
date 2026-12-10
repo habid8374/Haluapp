@@ -1044,7 +1044,10 @@ class SolicitudDocumentoAdmin(InstitucionScopedAdminMixin, admin.ModelAdmin):
     institucion_lookup = 'egresado__estudiante__institucion'
     list_display = ('__str__', 'estado', 'fecha_solicitud', 'fecha_actualizacion')
     list_filter = ('estado',)
-    list_editable = ('estado',)
+    # Sin list_editable: cambiar el estado a "Listo para Descargar" desde la
+    # lista (sin pasar por el formulario de detalle, donde está archivo_generado
+    # y corre la validación del modelo) permitía avisar al egresado sin
+    # haber subido el archivo.
     readonly_fields = ('egresado', 'tipo_documento_solicitado', 'cuenta_por_cobrar', 'fecha_solicitud', 'fecha_actualizacion')
     autocomplete_fields = ('egresado',)
     # El campo importante a editar por el admin es 'archivo_generado'

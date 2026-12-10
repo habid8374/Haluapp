@@ -747,8 +747,8 @@ def procesar_importacion_aspirantes_task(self, lote_id):
                     "tipo": "error",
                     "fila": fila_num,
                     "documento": documento_raw,
-                    "mensaje": f"Error inesperado ({type(exc).__name__}). Revisa los logs.",
-                    "error": f"Error inesperado ({type(exc).__name__}). Revisa los logs.",
+                    "mensaje": "No se pudo procesar esta fila por un error inesperado. Revisa los datos de esta fila (documento, nombres, fechas) o contacta a soporte si el problema persiste.",
+                    "error": "No se pudo procesar esta fila por un error inesperado. Revisa los datos de esta fila (documento, nombres, fechas) o contacta a soporte si el problema persiste.",
                 })
 
             # Persistencia y notificación cada N filas o al final
@@ -804,7 +804,19 @@ def procesar_importacion_aspirantes_task(self, lote_id):
     except Exception as exc:
         logger.error("Lote %s falló: %s", lote.pk, exc, exc_info=True)
         lote.estado = LoteImportacionAspirantes.Estado.FALLIDO
-        lote.mensaje_error_general = str(exc)[:1000]
+        if isinstance(exc, RuntimeError):
+            # RuntimeError es el tipo que usamos deliberadamente más arriba
+            # para mensajes YA escritos en lenguaje sencillo y accionable
+            # (columnas faltantes, archivo inexistente, etc.).
+            lote.mensaje_error_general = str(exc)[:1000]
+        else:
+            # Cualquier otra excepción (error de pandas/openpyxl, de
+            # almacenamiento, etc.) no es apta para mostrar cruda a un
+            # usuario no técnico — el detalle real queda en el log de arriba.
+            lote.mensaje_error_general = (
+                "No se pudo procesar el archivo por un error inesperado. Verifica que sea un Excel "
+                "válido (.xlsx) con la plantilla correcta, o contacta a soporte si el problema persiste."
+            )
         lote.fecha_fin = timezone.now()
         lote.save(update_fields=["estado", "mensaje_error_general", "fecha_fin"])
         _publicar_progreso(lote, final=True)
@@ -1156,3 +1168,38 @@ def reenviar_correos_bienvenida_lote(lote_id: int, user_id: int = None) -> dict:
 
     _notificar(notify_uid, titulo, mensaje, severity)
     return resumen
+
+
+@shared_task(name="admisiones.detectar_lotes_importacion_atascados")
+def detectar_lotes_importacion_atascados():
+    """Tarea periódica (Celery Beat): marca como FALLIDO cualquier lote que
+    lleve demasiado tiempo en EN_PROCESO.
+
+    Un worker que muere a mitad de la tarea (OOM, redeploy, SIGKILL por
+    time_limit) deja el lote en EN_PROCESO para siempre: CELERY_TASK_ACKS_LATE
+    reencola la tarea, pero esta se auto-omite al ver que el lote ya no está
+    en PENDIENTE, sin marcar ningún error. Sin esta tarea, la única forma de
+    recuperarlo sería entrar a /admin/ — lo que viola la regla de la
+    plataforma de que el usuario nunca debe depender de la consola. Con esto,
+    el botón "Reintentar" de la interfaz aparece solo (vía puede_reintentarse)
+    poco después, sin que nadie tenga que hacer nada manualmente.
+    """
+    from django.utils import timezone
+    import datetime as _dt
+
+    limite = timezone.now() - _dt.timedelta(minutes=LoteImportacionAspirantes.MINUTOS_ATASCADO)
+    lotes_atascados = LoteImportacionAspirantes.objects.filter(
+        estado=LoteImportacionAspirantes.Estado.EN_PROCESO,
+        fecha_inicio__lt=limite,
+    )
+    total = 0
+    for lote in lotes_atascados:
+        lote.estado = LoteImportacionAspirantes.Estado.FALLIDO
+        lote.mensaje_error_general = (
+            "El proceso se interrumpió inesperadamente (reinicio del sistema) y no pudo continuar. "
+            "Puedes reintentarlo desde el botón de esta página."
+        )
+        lote.save(update_fields=['estado', 'mensaje_error_general'])
+        total += 1
+        logger.warning("Lote de importación #%s detectado como atascado en EN_PROCESO; marcado como FALLIDO.", lote.pk)
+    return f"{total} lote(s) atascado(s) marcados como fallidos."

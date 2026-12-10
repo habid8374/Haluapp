@@ -1511,13 +1511,23 @@ def iniciar_proceso_graduacion_task(institucion_id, ultimo_grado_id, solicitado_
     try:
         # Import diferido para evitar import circular (views importa tasks).
         from gestion_academica.views._main import graduar_estudiantes
-        graduar_estudiantes(institucion_id, ultimo_grado_id)
-        _avisar("El proceso de graduación anual terminó. Los boletines finales de los egresados ya quedaron archivados.")
-        return f"Graduación completada (institución {institucion_id}, grado {ultimo_grado_id})."
-    except Exception as exc:
-        logger.error(
-            "Error en proceso de graduación (institución %s, grado %s): %s",
-            institucion_id, ultimo_grado_id, exc, exc_info=True,
+        resumen = graduar_estudiantes(institucion_id, ultimo_grado_id)
+        if resumen['fallidos']:
+            _avisar(
+                f"El proceso de graduación terminó: {resumen['graduados']} de {resumen['total']} "
+                f"estudiante(s) se graduaron correctamente. No se pudo graduar a: "
+                f"{', '.join(resumen['fallidos'])}. Contacta a soporte para resolver estos casos."
+            )
+        else:
+            _avisar("El proceso de graduación anual terminó. Los boletines finales de los egresados ya quedaron archivados.")
+        return f"Graduación completada (institución {institucion_id}, grado {ultimo_grado_id}): {resumen}"
+    except Exception:
+        # Un fallo aquí es previo/ajeno al procesamiento por estudiante (p. ej.
+        # no se pudo ni consultar la lista de estudiantes) — graduar_estudiantes
+        # ya no deja escapar fallos individuales de cada estudiante.
+        logger.exception(
+            "Error en proceso de graduación (institución %s, grado %s).",
+            institucion_id, ultimo_grado_id,
         )
-        _avisar(f"El proceso de graduación no se pudo completar: {exc}. Revisa e intenta de nuevo, o contacta a soporte.")
+        _avisar("El proceso de graduación no se pudo completar. Vuelve a intentarlo o contacta a soporte si el problema continúa.")
         raise

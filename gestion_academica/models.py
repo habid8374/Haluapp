@@ -2,7 +2,8 @@
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 from django.db.models import Q
-from django.core.validators import MinValueValidator, MaxValueValidator
+from django.core.validators import MinValueValidator, MaxValueValidator, FileExtensionValidator
+from django.utils.deconstruct import deconstructible
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
 from django.conf import settings 
@@ -29,6 +30,35 @@ TIPO_DOCUMENTO_CHOICES = [
     ('VISA', _('Visa')),
     ('TMF', _('TMF — Tarjeta de Movilidad Fronteriza')),
     ('OT', _('Otro')),
+]
+
+@deconstructible
+class ValidadorTamanoArchivo:
+    """Rechaza archivos adjuntos más grandes de ``max_mb``. DATA_UPLOAD_MAX_MEMORY_SIZE
+    de Django excluye explícitamente los FileField de su límite, así que sin esto
+    no existe ningún tope real de tamaño para material/entregas adjuntas."""
+    def __init__(self, max_mb):
+        self.max_mb = max_mb
+
+    def __call__(self, value):
+        tamano = getattr(value, 'size', None)
+        if tamano and tamano > self.max_mb * 1024 * 1024:
+            raise ValidationError(
+                _("El archivo supera el tamaño máximo permitido (%(max)s MB).") % {'max': self.max_mb}
+            )
+
+    def __eq__(self, other):
+        return isinstance(other, ValidadorTamanoArchivo) and self.max_mb == other.max_mb
+
+
+# Extensiones permitidas para material de clase y entregas de tareas: documentos,
+# hojas de cálculo, presentaciones, imágenes, audio/video de apoyo y comprimidos.
+EXTENSIONES_ADJUNTO_ACADEMICO = [
+    "pdf", "doc", "docx", "odt", "ppt", "pptx", "odp", "xls", "xlsx", "ods", "txt",
+    "jpg", "jpeg", "png", "gif", "webp",
+    "mp3", "wav", "ogg", "m4a",
+    "mp4", "mov", "webm",
+    "zip", "rar",
 ]
 
 GRUPO_SANGUINEO_CHOICES = [
@@ -1365,6 +1395,7 @@ class ActividadCalificable(models.Model):
         upload_to='actividades_materiales/',
         blank=True,
         null=True,
+        validators=[FileExtensionValidator(allowed_extensions=EXTENSIONES_ADJUNTO_ACADEMICO), ValidadorTamanoArchivo(max_mb=25)],
         verbose_name=_("Material Adjunto (Opcional)")
     )
     institucion = models.ForeignKey('finanzas.InstitucionEducativa', on_delete=models.CASCADE, verbose_name=_("Institución"))
@@ -1400,7 +1431,11 @@ class ActividadCalificable(models.Model):
 class Calificacion(models.Model):
     estudiante = models.ForeignKey(Estudiante, on_delete=models.CASCADE, related_name='calificaciones', verbose_name=_("Estudiante"))
     actividad_calificable = models.ForeignKey(ActividadCalificable, on_delete=models.CASCADE, related_name='calificaciones_recibidas', verbose_name=_("Actividad Calificable"))
-    valor_numerico = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, verbose_name=_("Valor Numérico"))
+    valor_numerico = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(0), MaxValueValidator(5)],
+        verbose_name=_("Valor Numérico"),
+    )
     valor_cualitativo = models.CharField(max_length=50, blank=True, null=True, verbose_name=_("Valor Cualitativo"))
     fecha_registro = models.DateTimeField(auto_now_add=True, verbose_name=_("Fecha de Registro"))
     registrada_por = models.ForeignKey(Docente, on_delete=models.SET_NULL, null=True, blank=True, related_name='calificaciones_registradas', verbose_name=_("Registrada por"))
@@ -1454,7 +1489,11 @@ class Deber(models.Model):
     )
     fecha_asignacion = models.DateField(verbose_name=_("Fecha de Asignación"), default=datetime.date.today)
     fecha_entrega = models.DateField(verbose_name=_("Fecha Límite de Entrega"))
-    material_adjunto = models.FileField(upload_to='deberes_materiales/', blank=True, null=True, verbose_name=_("Material de Apoyo Adjunto (Opcional)"))
+    material_adjunto = models.FileField(
+        upload_to='deberes_materiales/', blank=True, null=True,
+        validators=[FileExtensionValidator(allowed_extensions=EXTENSIONES_ADJUNTO_ACADEMICO), ValidadorTamanoArchivo(max_mb=25)],
+        verbose_name=_("Material de Apoyo Adjunto (Opcional)"),
+    )
     # Accesibilidad auditiva: el docente puede adjuntar una explicación en audio.
     # La transcripción (subtítulo) se genera con IA y se cachea para reutilizarla
     # con todos los estudiantes (apoyo para sordos y para lectura acompañada).
@@ -1476,12 +1515,20 @@ class Deber(models.Model):
         related_name='deberes', verbose_name=_("Categoría de la actividad"),
     )
     institucion = models.ForeignKey('finanzas.InstitucionEducativa', on_delete=models.CASCADE, verbose_name=_("Institución"))
+    # Enlace determinístico a la actividad calificable creada al calificar la
+    # primera entrega. Evita que, por coincidencia de título con una Actividad
+    # Calificable creada manualmente en el mismo curso, se reutilice y se le
+    # sobrescriba la categoría/peso a una actividad ajena (bug corregido).
+    actividad_calificable = models.OneToOneField(
+        'ActividadCalificable', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='deber_origen', verbose_name=_("Actividad calificable enlazada"),
+    )
 
     class Meta:
         verbose_name = _("Deber / Tarea")
         verbose_name_plural = _("Deberes / Tareas")
         ordering = ['curso', '-fecha_entrega', 'titulo']
-        unique_together = ('curso', 'titulo', 'institucion',) 
+        unique_together = ('curso', 'titulo', 'institucion',)
 
     def __str__(self):
         return f"{self.titulo} ({self.curso})"
@@ -1490,7 +1537,11 @@ class EntregaDeber(models.Model):
     deber = models.ForeignKey(Deber, on_delete=models.CASCADE, related_name='entregas', verbose_name=_("Deber"))
     estudiante = models.ForeignKey(Estudiante, on_delete=models.CASCADE, related_name='entregas_deberes', verbose_name=_("Estudiante"))
     fecha_entrega_real = models.DateTimeField(auto_now_add=True, verbose_name=_("Fecha de Entrega Real"))
-    archivo_adjunto_estudiante = models.FileField(upload_to='entregas_deberes_estudiantes/', blank=True, null=True, verbose_name=_("Archivo Adjunto del Estudiante"))
+    archivo_adjunto_estudiante = models.FileField(
+        upload_to='entregas_deberes_estudiantes/', blank=True, null=True,
+        validators=[FileExtensionValidator(allowed_extensions=EXTENSIONES_ADJUNTO_ACADEMICO), ValidadorTamanoArchivo(max_mb=25)],
+        verbose_name=_("Archivo Adjunto del Estudiante"),
+    )
     comentarios_estudiante = models.TextField(blank=True, null=True, verbose_name=_("Comentarios del Estudiante (Opcional)"))
     calificacion_obtenida = models.CharField(max_length=20, blank=True, null=True, verbose_name=_("Calificación Obtenida"))
     comentarios_docente = models.TextField(blank=True, null=True, verbose_name=_("Comentarios del Docente"))
@@ -2609,6 +2660,9 @@ class ArchivoHistorico(models.Model):
         verbose_name = _("Archivo Histórico")
         verbose_name_plural = _("Archivos Históricos")
         ordering = ['-año_academico', 'tipo_documento']
+        # Evita duplicados si el proceso de graduación se encola dos veces
+        # (doble clic, worker reiniciado) para el mismo egresado y año.
+        unique_together = ('egresado', 'tipo_documento', 'año_academico')
 
     def __str__(self):
         return f"{self.get_tipo_documento_display()} de {self.egresado} ({self.año_academico})"
@@ -2639,8 +2693,19 @@ class SolicitudDocumento(models.Model):
     fecha_solicitud = models.DateTimeField(auto_now_add=True)
     fecha_actualizacion = models.DateTimeField(auto_now=True)
 
+    def clean(self):
+        super().clean()
+        # Evita que el admin marque "Listo para Descargar" (lo que dispara el
+        # correo de aviso al egresado) sin haber subido realmente el archivo:
+        # el egresado entraría al portal y no encontraría ningún botón de
+        # descarga, sin ninguna explicación.
+        if self.estado == self.EstadoSolicitud.LISTO_DESCARGA and not self.archivo_generado:
+            raise ValidationError(
+                _("No puedes marcar esta solicitud como 'Listo para Descargar' sin antes subir el archivo generado.")
+            )
+
     def __str__(self):
-        return f"Solicitud de {self.tipo_documento_solicitado} para {self.egresado}"        
+        return f"Solicitud de {self.tipo_documento_solicitado} para {self.egresado}"
 
 class TicketSoporte(models.Model):
     """

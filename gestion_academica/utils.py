@@ -116,46 +116,6 @@ def cursos_visibles_para_estudiante(estudiante, periodo_academico, queryset=None
     )
 
 
-def calcular_estado_academico_curso(curso, estudiante):
-    """
-    Función centralizada para calcular el estado académico de un estudiante en un curso.
-    """
-    actividades_del_curso = ActividadCalificable.objects.filter(curso=curso).select_related('tipo_actividad')
-    calificaciones_del_estudiante = Calificacion.objects.filter(
-        estudiante=estudiante,
-        actividad_calificable__in=actividades_del_curso,
-        valor_numerico__isnull=False
-    )
-    
-    calificaciones_map = {cal.actividad_calificable_id: cal.valor_numerico for cal in calificaciones_del_estudiante}
-
-    actividades_por_categoria = defaultdict(list)
-    for actividad in actividades_del_curso:
-        if actividad.tipo_actividad and actividad.tipo_actividad.porcentaje is not None:
-            actividades_por_categoria[actividad.tipo_actividad].append(actividad)
-
-    puntos_acumulados = Decimal('0.0')
-    porcentaje_total_evaluado = Decimal('0.0')
-
-    for categoria, actividades_en_categoria in actividades_por_categoria.items():
-        notas_de_la_categoria = [calificaciones_map[act.id] for act in actividades_en_categoria if act.id in calificaciones_map]
-        
-        if notas_de_la_categoria:
-            promedio_categoria = sum(notas_de_la_categoria) / len(notas_de_la_categoria)
-            porcentaje_categoria = categoria.porcentaje
-            
-            puntos_acumulados += promedio_categoria * (porcentaje_categoria / Decimal('100.0'))
-            porcentaje_total_evaluado += porcentaje_categoria
-
-    nota_final = puntos_acumulados
-    nota_actual = (puntos_acumulados / (porcentaje_total_evaluado / 100)) if porcentaje_total_evaluado > 0 else Decimal('0.0')
-
-    return {
-        'nota_final_ponderada': nota_final if nota_final > 0 else None,
-        'nota_actual_promediada': nota_actual if nota_actual > 0 else None,
-        'porcentaje_evaluado': porcentaje_total_evaluado,
-    }
-
 def analizar_riesgo_academico_curso(curso, estudiante):
     """
     Analiza el estado de un estudiante en un curso y determina si está en riesgo.
@@ -376,45 +336,101 @@ def registrar_inasistencias_estudiantes(institucion, fecha=None):
     if nuevos:
         RegistroAsistencia.objects.bulk_create(nuevos, ignore_conflicts=True)
 
-def generar_boletin_pdf_en_memoria(estudiante, año_academico):
+def generar_boletin_pdf_en_memoria(estudiante, periodo):
     """
-    Genera el PDF de un boletín para un estudiante y año específicos 
-    y lo devuelve como un objeto en memoria, sin guardarlo en disco.
-    """
-    
-    # 1. Busca las calificaciones (AJUSTA ESTA CONSULTA A TU MODELO)
-    # Asume que tienes un modelo PeriodoAcademico con un campo 'año'
-    periodo_final = PeriodoAcademico.objects.filter(año=año_academico).order_by('-fecha_fin').first()
-    
-    calificaciones = Calificacion.objects.filter(
-        estudiante=estudiante,
-        periodo=periodo_final
-    ).select_related('asignatura')
+    Genera el PDF del boletín final de un estudiante para un periodo
+    académico YA RESUELTO por el llamador (debe pertenecer a la misma
+    institución del estudiante) y lo devuelve en memoria, sin guardarlo en
+    disco. Usado por el proceso de graduación para archivar el boletín final
+    del egresado.
 
-    # 2. Prepara el contexto para la plantilla de tu boletín
+    Reutiliza exactamente el mismo cálculo y plantilla que ``boletin_imprimible``
+    (la vista que estudiantes/familias ya usan para ver sus boletines), para no
+    mantener una segunda fórmula de promedios que pueda desincronizarse.
+    """
+    from .models import DescriptorLogro, DirectorCurso, ObservacionBoletin
+    from django.db.models import Prefetch
+
+    grado_del_periodo = grado_de_estudiante_en_año(estudiante, periodo.año_escolar) or estudiante.grado_actual
+
+    cursos = cursos_visibles_para_estudiante(
+        estudiante, periodo, grado=grado_del_periodo
+    ).select_related('materia').prefetch_related(
+        'materia__areaacademica_set',
+        Prefetch('materia__descriptores', queryset=DescriptorLogro.objects.filter(
+            periodo_academico=periodo,
+        ).filter(
+            Q(grado=grado_del_periodo) | Q(grado__isnull=True)
+        ), to_attr='descriptores_del_periodo')
+    )
+
+    areas_data = defaultdict(lambda: {'materias': [], 'nombre': ''})
+    total_puntos_ponderados_general = Decimal('0.0')
+    total_ihs_general = 0
+
+    for curso in cursos:
+        area_obj = curso.materia.areaacademica_set.first()
+        area_nombre = area_obj.nombre if area_obj else "Otras Materias"
+
+        estado_academico = calcular_estado_academico_curso(curso, estudiante)
+        nota_final_curso = estado_academico.get('nota_final_ponderada')
+
+        if nota_final_curso is not None and curso.materia.intensidad_horaria_semanal > 0:
+            total_puntos_ponderados_general += nota_final_curso * curso.materia.intensidad_horaria_semanal
+            total_ihs_general += curso.materia.intensidad_horaria_semanal
+
+        materia_data = {
+            'nombre': curso.materia.nombre_materia,
+            'nombre_L2': curso.materia.nombre_idioma_secundario or '',
+            'ihs': curso.materia.intensidad_horaria_semanal,
+            'calificacion': nota_final_curso,
+            'desempeno': obtener_desempeno(nota_final_curso, estudiante.institucion),
+            'inasistencias': RegistroAsistencia.objects.filter(estudiante=estudiante, curso=curso, estado='AUSENTE').count(),
+            'descriptores': [d.descripcion for d in curso.materia.descriptores_del_periodo]
+        }
+
+        areas_data[area_nombre]['materias'].append(materia_data)
+        if not areas_data[area_nombre]['nombre']:
+            areas_data[area_nombre]['nombre'] = area_nombre
+
+    boletin_data_ordenado = sorted(areas_data.values(), key=lambda x: x['nombre'])
+    promedio_general = total_puntos_ponderados_general / total_ihs_general if total_ihs_general > 0 else None
+
+    director_de_grupo = DirectorCurso.objects.select_related('docente__usuario').filter(
+        grado=grado_del_periodo, periodo_academico=periodo
+    ).first()
+
+    observacion_obj = ObservacionBoletin.objects.filter(estudiante=estudiante, periodo=periodo).first()
+    observaciones_texto = observacion_obj.observacion if observacion_obj else "No hay observaciones registradas para este periodo."
+
     context = {
-        'estudiante': estudiante,
         'institucion': estudiante.institucion,
-        'calificaciones': calificaciones,
-        'periodo': periodo_final,
-        'año_academico': año_academico,
+        'periodo': periodo,
+        'estudiante': estudiante,
+        'grado_del_periodo': grado_del_periodo,
+        'boletin_data': boletin_data_ordenado,
+        'promedio_general': promedio_general,
+        'director_de_grupo': director_de_grupo,
+        'observaciones': observaciones_texto,
+        'fecha_emision': timezone.now(),
+        'formato_papel': 'carta',
+        'es_bilingue': getattr(estudiante.institucion, 'es_bilingue', False),
     }
 
-    # 3. Renderiza tu plantilla de boletín existente
-    # ¡IMPORTANTE! Usa la ruta de tu plantilla de boletín actual.
-    template = get_template('gestion_academica/pdfs/boletin_actual.html') 
+    template = get_template('gestion_academica/boletin_imprimible_formal.html')
     html = template.render(context)
 
-    # 4. Crea el PDF en un buffer de memoria
+    # Import diferido: views._main importa esta función, así que importarlo
+    # arriba del módulo crearía un ciclo de importación.
+    from .views._main import link_callback
+
     buffer = BytesIO()
-    pisa_status = pisa.CreatePDF(html, dest=buffer)
+    pisa_status = pisa.CreatePDF(html, dest=buffer, link_callback=link_callback)
     if pisa_status.err:
-        raise Exception(f'Error al generar el PDF del boletín para {estudiante.pk}')
-    
+        raise Exception(f'Error al generar el PDF del boletín final para el estudiante {estudiante.pk}')
+
     buffer.seek(0)
-    
-    # 5. Devuelve el buffer con el PDF
-    return buffer           
+    return buffer
 
 def enviar_correo_documento_listo(solicitud):
     """
@@ -492,8 +508,11 @@ def calcular_estado_academico_curso(curso, estudiante):
             nota_final_ponderada += promedio_categoria * (porcentaje_categoria / Decimal('100.0'))
             porcentaje_evaluado += porcentaje_categoria
             
+    nota_actual_promediada = (nota_final_ponderada / (porcentaje_evaluado / Decimal('100.0'))) if porcentaje_evaluado > 0 else None
+
     return {
         'nota_final_ponderada': nota_final_ponderada if porcentaje_evaluado > 0 else None,
+        'nota_actual_promediada': nota_actual_promediada,
         'porcentaje_evaluado': porcentaje_evaluado,
     }
 
