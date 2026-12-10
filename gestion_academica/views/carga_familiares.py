@@ -12,7 +12,7 @@ import openpyxl
 import pandas as pd
 from django.contrib import messages
 from django.contrib.auth import get_user_model
-from django.contrib.auth.decorators import login_required
+from django.contrib.auth.decorators import login_required, permission_required
 from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import redirect, render
@@ -57,6 +57,7 @@ def _estudiantes_para_familiares(institucion):
 
 
 @login_required
+@permission_required('gestion_academica.add_familiar')
 def descargar_plantilla_familiares(request):
     """Genera la plantilla Excel con los estudiantes matriculados embebidos."""
     institucion = _institucion(request)
@@ -124,6 +125,7 @@ def descargar_plantilla_familiares(request):
 
 
 @login_required
+@permission_required('gestion_academica.add_familiar')
 def cargar_familiares(request):
     """GET: muestra la página (descargar plantilla + subir). POST: procesa el archivo."""
     institucion = _institucion(request)
