@@ -172,6 +172,61 @@
           </div>
         </div>
       </div>
+      <!-- Próximos pasos -->
+      <div style="background:#f8fafc;border-radius:12px;padding:1.25rem 1.5rem;
+                  border:1px solid #e2e8f0;margin-bottom:1.5rem;">
+        <div class="d-flex align-items-center gap-2 mb-3">
+          <i class="bi bi-list-check text-primary"></i>
+          <span class="fw-700" style="font-size:.9rem;">Próximos pasos</span>
+        </div>
+        <div class="result-item">
+          <div class="step-badge" style="background:#4f46e5; width:28px; height:28px; font-size:.78rem;">1</div>
+          <div class="flex-grow-1">
+            <div class="fw-600" style="font-size:.88rem;">Activa los módulos que este colegio contrató</div>
+            <div class="text-muted" style="font-size:.8rem;">
+              Admisiones, Simulacros, PIAR, los juegos educativos, etc. — por defecto quedan todos desactivados.
+            </div>
+          </div>
+          <a href="{% url 'platform_control:modulos_institucion' resultado.institucion.pk %}"
+             class="btn btn-sm btn-outline-primary flex-shrink-0" style="border-radius:8px;">
+            Asignar módulos
+          </a>
+        </div>
+        <div class="result-item">
+          <div class="step-badge" style="background:#4f46e5; width:28px; height:28px; font-size:.78rem;">2</div>
+          <div class="flex-grow-1">
+            <div class="fw-600" style="font-size:.88rem;">Configura el correo y los pagos del colegio</div>
+            <div class="text-muted" style="font-size:.8rem;">
+              Brevo (correos propios del colegio) y Mercado Pago, en «Integraciones Externas». Sin esto,
+              el colegio no podrá enviar correos ni cobrar pensiones en línea.
+            </div>
+          </div>
+          <a href="{% url 'admin:finanzas_institucioneducativa_change' resultado.institucion.pk %}"
+             class="btn btn-sm btn-outline-primary flex-shrink-0" style="border-radius:8px;">
+            Configurar
+          </a>
+        </div>
+        <div class="result-item">
+          <div class="step-badge" style="background:#4f46e5; width:28px; height:28px; font-size:.78rem;">3</div>
+          <div class="flex-grow-1">
+            <div class="fw-600" style="font-size:.88rem;">Entrega las credenciales al administrador del colegio</div>
+            <div class="text-muted" style="font-size:.8rem;">
+              Comparte el usuario y la contraseña temporal de arriba por un canal seguro. Al ingresar por
+              primera vez debe cambiar su contraseña.
+            </div>
+          </div>
+        </div>
+        <div class="result-item">
+          <div class="step-badge" style="background:#4f46e5; width:28px; height:28px; font-size:.78rem;">4</div>
+          <div class="flex-grow-1">
+            <div class="fw-600" style="font-size:.88rem;">El colegio crea a sus demás usuarios</div>
+            <div class="text-muted" style="font-size:.8rem;">
+              Coordinador, docentes, secretaría, etc. — eso ya lo hace el administrador del colegio desde su
+              propio panel, sin que tú intervengas de nuevo.
+            </div>
+          </div>
+        </div>
+      </div>
       <div class="d-flex gap-2 flex-wrap">
         <a href="{% url 'platform_control:dashboard' %}" class="btn btn-primary fw-600"
            style="border-radius:9px; background:linear-gradient(135deg,#4f46e5,#7c3aed); border:none;">
