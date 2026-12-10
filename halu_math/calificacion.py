@@ -60,12 +60,12 @@ def sincronizar_calificacion_estudiante(actividad_halu_math, estudiante):
     Calificacion.objects.update_or_create(
         estudiante=estudiante,
         actividad_calificable=actividad_halu_math.actividad,
+        institucion=actividad_halu_math.institucion,
         defaults={
             'valor_numerico': nota,
             'observaciones': _(
                 "Calculada automáticamente por Halu Math según el dominio de los DBA asignados."
             ),
-            'institucion': actividad_halu_math.institucion,
         },
     )
 

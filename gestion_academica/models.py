@@ -1798,6 +1798,7 @@ class JustificacionInasistencia(models.Model):
     documento_soporte = models.FileField(
         upload_to=ruta_documento_justificacion_inasistencia, null=True, blank=True,
         verbose_name=_("Soporte (incapacidad, certificado, etc.)"),
+        validators=[FileExtensionValidator(allowed_extensions=EXTENSIONES_ADJUNTO_ACADEMICO), ValidadorTamanoArchivo(max_mb=25)],
     )
     estado_revision = models.CharField(
         max_length=10, choices=EstadoRevision.choices, default=EstadoRevision.PENDIENTE
@@ -3078,6 +3079,7 @@ class AccionCaso(models.Model):
         upload_to='sentinel/evidencias/%Y/%m/',
         null=True, blank=True,
         verbose_name=_('Evidencia / documento adjunto'),
+        validators=[FileExtensionValidator(allowed_extensions=EXTENSIONES_ADJUNTO_ACADEMICO), ValidadorTamanoArchivo(max_mb=25)],
     )
 
     class Meta:

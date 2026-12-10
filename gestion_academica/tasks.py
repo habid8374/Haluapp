@@ -14,7 +14,7 @@ from django.urls import reverse
 from allauth.socialaccount.models import SocialToken
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
-from celery.exceptions import SoftTimeLimitExceeded
+from celery.exceptions import SoftTimeLimitExceeded, MaxRetriesExceededError
 from django.contrib.auth import get_user_model
 from datetime import time, timedelta, date
 import traceback
@@ -1353,7 +1353,7 @@ def _crear_caso_convivencia(anotacion, tipo_situacion, ai_data):
         )
         coordinadores = Usuario.objects.filter(
             institucion_asociada=anotacion.institucion,
-            is_staff=True, rol__in=['coordinador', 'administrador'],
+            is_staff=True, rol__in=['coordinador', 'administrador', 'rector', 'psicologo'],
         )
         urgencia = "⚠️ URGENTE — " if tipo_situacion == 'TIPO III' else ""
         url_caso = reverse('gestion_academica:detalle_caso_convivencia', kwargs={'pk': caso.pk})
@@ -1387,8 +1387,8 @@ def _crear_caso_convivencia(anotacion, tipo_situacion, ai_data):
         logger.exception("Error creando CasoConvivencia para anotación %s: %s", anotacion.pk, caso_err)
 
 
-@shared_task(soft_time_limit=150, time_limit=180)
-def analizar_observacion_convivencia_task(anotacion_id):
+@shared_task(bind=True, soft_time_limit=150, time_limit=180, max_retries=2, default_retry_delay=45)
+def analizar_observacion_convivencia_task(self, anotacion_id):
     """Clasifica una anotación del observador con IA (Ley 1620) y, si es TIPO II/III,
     abre el caso de convivencia. Movido fuera del post_save para no bloquear."""
     from .models import AnotacionObservador
@@ -1460,11 +1460,10 @@ def analizar_observacion_convivencia_task(anotacion_id):
 
         Anotación: "{anotacion.descripcion}"
         """
-        response = _ia_gate.gemini_generate(
-            anotacion.institucion, 'gemini-2.0-flash', prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json"),
-        )
-        ai_data = json.loads(response.text)
+        ok, texto = _ia_gate.generar_texto(anotacion.institucion, prompt, json=True)
+        if not ok:
+            raise RuntimeError(texto)
+        ai_data = json.loads(texto)
         tipo_situacion = ai_data.get('tipo_situacion', 'NINGUNO').upper()
         requiere_revision = ai_data.get('requiere_revision', False)
         if tipo_situacion in ['TIPO II', 'TIPO III']:
@@ -1480,7 +1479,21 @@ def analizar_observacion_convivencia_task(anotacion_id):
         if tipo_situacion in ['TIPO II', 'TIPO III']:
             _crear_caso_convivencia(anotacion, tipo_situacion, ai_data)
     except Exception as e:
-        logger.error("ERROR en análisis de convivencia (task) para anotación %s: %s", anotacion_id, e, exc_info=True)
+        logger.error(
+            "ERROR en análisis de convivencia (task) para anotación %s (intento %s): %s",
+            anotacion_id, self.request.retries, e, exc_info=True,
+        )
+        try:
+            raise self.retry(exc=e)
+        except MaxRetriesExceededError:
+            # Se agotaron los reintentos (Gemini y Claude fallaron, o la
+            # institución no tiene ninguna API de IA configurada): no dejar
+            # la anotación invisible para siempre. Se marca para revisión
+            # humana — aparece en las alertas "sin clasificar" del panel de
+            # convivencia en vez de perderse en silencio.
+            AnotacionObservador.objects.filter(
+                pk=anotacion_id, tipo_situacion_ia__isnull=True,
+            ).update(requiere_revision=True)
 
 
 @shared_task

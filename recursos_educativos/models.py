@@ -13,7 +13,7 @@ Flujo:
 """
 import decimal
 
-from django.db import models
+from django.db import models, transaction
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
@@ -35,6 +35,15 @@ class RecursoEducativo3D(models.Model):
     ]
 
     TOTAL_PIEZAS = 13  # Órganos del cuerpo humano incluidos en el Studio
+
+    # IDs canónicos de las 13 piezas (deben coincidir con ORDER en
+    # static/recursos_educativos/cuerpo-humano/js/studio.js). El servidor solo
+    # acepta estos IDs al registrar progreso — así el navegador no puede
+    # autocalificarse enviando directamente piezas_colocadas=13.
+    PIEZAS_VALIDAS = frozenset({
+        'cerebro', 'nasofaringe', 'tiroides', 'timo', 'pulmones', 'corazon',
+        'higado', 'estomago', 'pancreas', 'rinones', 'intestinos', 'vejiga', 'femenino',
+    })
 
     actividad = models.OneToOneField(
         'gestion_academica.ActividadCalificable',
@@ -107,6 +116,11 @@ class EntregaRecurso3D(models.Model):
         verbose_name=_('Piezas Colocadas'),
         help_text=_('Número de órganos correctamente colocados en el Studio (0–13)'),
     )
+    piezas_ids = models.JSONField(
+        default=list, blank=True,
+        verbose_name=_('IDs de piezas colocadas'),
+        help_text=_('Conjunto de IDs de órganos ya registrados — fuente de verdad en servidor, no el contador.'),
+    )
     completado = models.BooleanField(
         default=False,
         verbose_name=_('Studio Completado'),
@@ -142,33 +156,55 @@ class EntregaRecurso3D(models.Model):
         estado = _('Completado') if self.completado else _('%(piezas)s/13 piezas') % {'piezas': self.piezas_colocadas}
         return f"{self.estudiante} — {self.recurso.actividad.titulo} ({estado})"
 
-    def registrar_progreso(self, piezas: int) -> bool:
+    def registrar_pieza(self, pieza_id: str) -> bool:
         """
-        Actualiza piezas_colocadas. Si llega a 13, marca completado,
-        escribe la Calificacion automática y retorna True (primera vez).
+        Registra que el estudiante colocó correctamente una pieza específica
+        (su ID, no un contador que mande el navegador). Solo cuenta si
+        ``pieza_id`` es uno de los 13 IDs válidos del cuerpo — así un
+        estudiante no puede autocalificarse abriendo la consola del
+        navegador y mandando directamente "piezas_colocadas: 13": tendría
+        que nombrar, una por una, las 13 piezas reales.
+
+        Usa select_for_update() dentro de una transacción para evitar que
+        dos peticiones casi simultáneas (doble clic, dos pestañas) pierdan
+        un incremento (lost update).
+
+        Si con esta pieza se completan las 13, marca completado, escribe la
+        Calificacion automática y retorna True (primera vez que se completa).
         """
         from gestion_academica.models import Calificacion
 
-        self.piezas_colocadas = min(piezas, RecursoEducativo3D.TOTAL_PIEZAS)
+        with transaction.atomic():
+            entrega = EntregaRecurso3D.objects.select_for_update().get(pk=self.pk)
 
-        primera_completacion = False
+            if pieza_id in RecursoEducativo3D.PIEZAS_VALIDAS:
+                ids = set(entrega.piezas_ids or [])
+                ids.add(pieza_id)
+                entrega.piezas_ids = sorted(ids)
+                entrega.piezas_colocadas = len(ids)
 
-        if self.piezas_colocadas >= RecursoEducativo3D.TOTAL_PIEZAS and not self.completado:
-            self.completado = True
-            self.fecha_completado = timezone.now()
-            primera_completacion = True
+            primera_completacion = False
+            if entrega.piezas_colocadas >= RecursoEducativo3D.TOTAL_PIEZAS and not entrega.completado:
+                entrega.completado = True
+                entrega.fecha_completado = timezone.now()
+                primera_completacion = True
 
-            nota = self.recurso.calcular_nota(self.piezas_colocadas)
-            Calificacion.objects.update_or_create(
-                estudiante=self.estudiante,
-                actividad_calificable=self.recurso.actividad,
-                institucion=self.institucion,
-                defaults={
-                    'valor_numerico': nota,
-                    'registrada_por': None,
-                    'observaciones': _('Calificación automática — Studio 3D completado.'),
-                },
-            )
+                nota = entrega.recurso.calcular_nota(entrega.piezas_colocadas)
+                Calificacion.objects.update_or_create(
+                    estudiante=entrega.estudiante,
+                    actividad_calificable=entrega.recurso.actividad,
+                    institucion=entrega.institucion,
+                    defaults={
+                        'valor_numerico': nota,
+                        'registrada_por': None,
+                        'observaciones': _('Calificación automática — Studio 3D completado.'),
+                    },
+                )
 
-        self.save(update_fields=['piezas_colocadas', 'completado', 'fecha_completado'])
+            entrega.save(update_fields=['piezas_ids', 'piezas_colocadas', 'completado', 'fecha_completado'])
+
+        self.piezas_ids = entrega.piezas_ids
+        self.piezas_colocadas = entrega.piezas_colocadas
+        self.completado = entrega.completado
+        self.fecha_completado = entrega.fecha_completado
         return primera_completacion

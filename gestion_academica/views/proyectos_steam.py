@@ -54,7 +54,11 @@ def _proyectos_visibles_para(user):
 
 
 def _puede_gestionar_proyecto(user, proyecto):
-    if user.is_superuser or _es_coordinador_o_admin(user):
+    if user.is_superuser:
+        return True
+    if getattr(user, 'institucion_asociada_id', None) != proyecto.institucion_id:
+        return False
+    if _es_coordinador_o_admin(user):
         return True
     return hasattr(user, 'docente') and proyecto.curso.docentes_asignados.filter(pk=user.docente.pk).exists()
 
@@ -400,10 +404,31 @@ def _validar_url_evidencia(url):
     return True, None
 
 
+def _hito_o_404(request, pk):
+    qs = HitoProyecto.objects.select_related('proyecto')
+    if not request.user.is_superuser:
+        qs = qs.filter(proyecto__institucion_id=getattr(request.user, 'institucion_asociada_id', None))
+    return get_object_or_404(qs, pk=pk)
+
+
+def _participante_o_404(request, pk):
+    qs = ParticipanteProyecto.objects.select_related('proyecto')
+    if not request.user.is_superuser:
+        qs = qs.filter(proyecto__institucion_id=getattr(request.user, 'institucion_asociada_id', None))
+    return get_object_or_404(qs, pk=pk)
+
+
+def _evidencia_o_404(request, pk):
+    qs = EvidenciaProyecto.objects.select_related('proyecto')
+    if not request.user.is_superuser:
+        qs = qs.filter(proyecto__institucion_id=getattr(request.user, 'institucion_asociada_id', None))
+    return get_object_or_404(qs, pk=pk)
+
+
 @require_POST
 @login_required
 def toggle_hito_proyecto(request, pk):
-    hito = get_object_or_404(HitoProyecto.objects.select_related('proyecto'), pk=pk)
+    hito = _hito_o_404(request, pk)
     if not _puede_gestionar_proyecto(request.user, hito.proyecto):
         return JsonResponse({'ok': False, 'error': 'permiso'}, status=403)
     hito.completado = not hito.completado
@@ -414,7 +439,7 @@ def toggle_hito_proyecto(request, pk):
 @require_POST
 @login_required
 def eliminar_hito_proyecto(request, pk):
-    hito = get_object_or_404(HitoProyecto.objects.select_related('proyecto'), pk=pk)
+    hito = _hito_o_404(request, pk)
     if _puede_gestionar_proyecto(request.user, hito.proyecto):
         proyecto_pk = hito.proyecto_id
         hito.delete()
@@ -427,7 +452,7 @@ def eliminar_hito_proyecto(request, pk):
 @require_POST
 @login_required
 def eliminar_participante_proyecto(request, pk):
-    participante = get_object_or_404(ParticipanteProyecto.objects.select_related('proyecto'), pk=pk)
+    participante = _participante_o_404(request, pk)
     if _puede_gestionar_proyecto(request.user, participante.proyecto):
         proyecto_pk = participante.proyecto_id
         participante.delete()
@@ -440,7 +465,7 @@ def eliminar_participante_proyecto(request, pk):
 @require_POST
 @login_required
 def eliminar_evidencia_proyecto(request, pk):
-    evidencia = get_object_or_404(EvidenciaProyecto.objects.select_related('proyecto'), pk=pk)
+    evidencia = _evidencia_o_404(request, pk)
     if _puede_gestionar_proyecto(request.user, evidencia.proyecto):
         proyecto_pk = evidencia.proyecto_id
         evidencia.delete()

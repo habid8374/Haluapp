@@ -496,9 +496,12 @@ def api_registrar_progreso(request, pk):
 
     try:
         body = json.loads(request.body)
-        piezas = int(body.get('piezas_colocadas', 0))
+        pieza_id = str(body.get('pieza_id', ''))[:50]
     except (json.JSONDecodeError, ValueError):
         return JsonResponse({'ok': False, 'error': _('Datos inválidos.')}, status=400)
+
+    if pieza_id not in RecursoEducativo3D.PIEZAS_VALIDAS:
+        return JsonResponse({'ok': False, 'error': _('Pieza no reconocida.')}, status=400)
 
     entrega, _creada = EntregaRecurso3D.objects.get_or_create(
         recurso=recurso,
@@ -506,7 +509,7 @@ def api_registrar_progreso(request, pk):
         institucion=institucion,
     )
 
-    primera_completacion = entrega.registrar_progreso(piezas)
+    primera_completacion = entrega.registrar_pieza(pieza_id)
 
     nota = None
     if entrega.completado:

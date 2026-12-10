@@ -9,6 +9,7 @@ Mantener aquí la lógica evita duplicación entre el Modo A (manual) y el Modo 
 import logging
 from decimal import Decimal
 
+from django.db.models import F
 from django.utils import timezone
 
 from .models import ConfiguracionFactus, FacturaElectronica
@@ -98,7 +99,7 @@ def emitir_para_pago(pago) -> FacturaElectronica:
     factura.marcar_validada(respuesta=respuesta, **datos)
 
     ConfiguracionFactus.objects.filter(pk=config.pk).update(
-        facturas_emitidas=config.facturas_emitidas + 1
+        facturas_emitidas=F('facturas_emitidas') + 1
     )
     logger.info("Factura electrónica emitida pago=%s numero=%s", pago.pk, datos["numero"])
     return factura
@@ -144,7 +145,7 @@ def emitir_para_cuenta(cuenta) -> FacturaElectronica:
 
     factura.marcar_validada(respuesta=respuesta, **datos)
     ConfiguracionFactus.objects.filter(pk=config.pk).update(
-        facturas_emitidas=config.facturas_emitidas + 1
+        facturas_emitidas=F('facturas_emitidas') + 1
     )
     return factura
 
@@ -210,7 +211,7 @@ def emitir_nota(factura_origen, tipo: str, correction_code: str, monto=None) -> 
 
     nota.marcar_validada(respuesta=respuesta, **datos)
     ConfiguracionFactus.objects.filter(pk=config.pk).update(
-        facturas_emitidas=config.facturas_emitidas + 1
+        facturas_emitidas=F('facturas_emitidas') + 1
     )
 
     # ── Efecto contable inmediato ──

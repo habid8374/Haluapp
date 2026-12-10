@@ -6765,6 +6765,35 @@ def generar_mencion_pdf(request, mencion_pk):
 # --- Gestión del Observador del Estudiante ---
 
 @login_required
+def _estudiantes_visibles_observador(user):
+    """Mismo criterio de visibilidad en todas las pantallas del Observador:
+    el docente SOLO ve los estudiantes de los cursos donde dicta en el
+    período activo; coordinador/rector/administrador/psicoorientador/
+    superuser ven todos los de su institución. Se usa tanto en el listado
+    como en el detalle y la exportación PDF, para que cambiar el pk en la
+    URL no exponga el Observador de un estudiante ajeno (datos confidenciales
+    de menores — Ley 1620 / Decreto 1965)."""
+    es_staff = _es_psicoorientador_o_superior(user)
+    if es_staff:
+        return get_filtered_queryset(
+            Estudiante, user,
+            Estudiante.objects.select_related('usuario', 'grado_actual', 'institucion'),
+        )
+    if hasattr(user, 'docente'):
+        docente = user.docente
+        institucion = getattr(user, 'institucion_asociada', None)
+        periodo_activo = PeriodoAcademico.objects.filter(activo=True, institucion=institucion).first()
+        if not periodo_activo:
+            return Estudiante.objects.none()
+        grados_ids = Curso.objects.filter(
+            docentes_asignados=docente, periodo_academico=periodo_activo
+        ).values_list('grado_id', flat=True).distinct()
+        return Estudiante.objects.filter(
+            grado_actual_id__in=grados_ids, institucion=docente.institucion
+        ).select_related('usuario', 'grado_actual', 'institucion')
+    return Estudiante.objects.none()
+
+
 def seleccionar_estudiante_observador(request):
     """
     Lista de estudiantes para abrir su Observador. El docente ve solo los
@@ -6779,26 +6808,7 @@ def seleccionar_estudiante_observador(request):
         messages.error(request, _("Acceso denegado."))
         return redirect('gestion_academica:inicio_academico')
 
-    institucion = getattr(user, 'institucion_asociada', None)
-    periodo_activo = PeriodoAcademico.objects.filter(activo=True, institucion=institucion).first()
-
-    if es_staff:
-        # Coordinación / rectoría / orientación: todos los estudiantes activos.
-        estudiantes = get_filtered_queryset(
-            Estudiante, user,
-            Estudiante.objects.select_related('usuario', 'grado_actual'),
-        ).order_by('grado_actual__nombre', 'usuario__last_name')
-    else:
-        # Docente: solo estudiantes de los grados donde dicta este período.
-        estudiantes = Estudiante.objects.none()
-        if periodo_activo:
-            docente = user.docente
-            grados_ids = Curso.objects.filter(
-                docentes_asignados=docente, periodo_academico=periodo_activo
-            ).values_list('grado_id', flat=True).distinct()
-            estudiantes = Estudiante.objects.filter(
-                grado_actual_id__in=grados_ids, institucion=docente.institucion
-            ).select_related('usuario', 'grado_actual').order_by('grado_actual__nombre', 'usuario__last_name')
+    estudiantes = _estudiantes_visibles_observador(user).order_by('grado_actual__nombre', 'usuario__last_name')
 
     context = {
         'estudiantes': estudiantes,
@@ -6814,7 +6824,7 @@ def historial_observador_estudiante(request, estudiante_pk):
     """
     Muestra el historial y guarda nuevas anotaciones, disparando el signal de Halu Sentinel.
     """
-    estudiante = get_object_or_404(get_filtered_queryset(Estudiante, request.user, Estudiante.objects.select_related('usuario', 'institucion')), pk=estudiante_pk)
+    estudiante = get_object_or_404(_estudiantes_visibles_observador(request.user), pk=estudiante_pk)
 
     if request.method == 'POST':
         form = AnotacionObservadorForm(request.POST, request=request)
@@ -6895,10 +6905,7 @@ def exportar_observador_pdf(request, estudiante_pk):
     """
     from gestion_academica.models import Familiar, PeriodoAcademico
 
-    estudiante = get_object_or_404(
-        get_filtered_queryset(Estudiante, request.user, Estudiante.objects.select_related('usuario', 'grado_actual', 'institucion')),
-        pk=estudiante_pk,
-    )
+    estudiante = get_object_or_404(_estudiantes_visibles_observador(request.user), pk=estudiante_pk)
     institucion = estudiante.institucion
 
     # ── Familiar principal ──────────────────────────────────────────────────
@@ -13574,8 +13581,10 @@ class RegistroAsistenciaDocenteListView(LoginRequiredMixin, ListView):
         if not self.request.user.is_superuser and self.request.user.institucion_asociada:
             institucion = self.request.user.institucion_asociada
 
-            # Registrar automáticamente inasistencias si no marcaron hoy
-            registrar_inasistencias_docentes(institucion)
+            # Registrar automáticamente inasistencias del día anterior (ya
+            # cerrado) si el docente no marcó — nunca el día en curso, que
+            # todavía puede recibir el escaneo de entrada/salida.
+            registrar_inasistencias_docentes(institucion, timezone.localdate() - timedelta(days=1))
 
             queryset = queryset.filter(institucion=institucion)
             
@@ -16992,20 +17001,26 @@ def pasar_lista_view(request, curso_pk):
     estudiantes = Estudiante.objects.filter(grado_actual=curso.grado, activo=True, institucion=institucion)
     if curso.enfasis_id:
         estudiantes = estudiantes.filter(enfasis_id=curso.enfasis_id)
-    
+
     asistencias_hoy = []
-    for est in estudiantes:
-        registro, created = RegistroAsistencia.objects.get_or_create(
-            estudiante=est,
-            curso=curso,
-            fecha_solo=hoy,
-            defaults={
-                'estado': 'AUSENTE',
-                'institucion': curso.institucion,
-                'registrado_por': request.user
-            }
-        )
-        asistencias_hoy.append(registro)
+    with transaction.atomic():
+        # Bloquea el curso mientras se crean los registros del día: evita que
+        # dos peticiones casi simultáneas (doble clic, dos docentes "cubriendo"
+        # el mismo curso) creen dos filas de asistencia para el mismo
+        # estudiante+curso+día (fecha_solo no tiene restricción única en BD).
+        Curso.objects.select_for_update().get(pk=curso.pk)
+        for est in estudiantes:
+            registro, created = RegistroAsistencia.objects.get_or_create(
+                estudiante=est,
+                curso=curso,
+                fecha_solo=hoy,
+                defaults={
+                    'estado': 'AUSENTE',
+                    'institucion': curso.institucion,
+                    'registrado_por': request.user
+                }
+            )
+            asistencias_hoy.append(registro)
 
     context = {
         'titulo_pagina': _("Pasar Lista: %(curso)s") % {'curso': curso},
