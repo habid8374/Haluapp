@@ -1259,6 +1259,7 @@ def pipeline_admisiones(request):
 
 @require_POST
 @login_required
+@permission_required('admisiones.change_aspirante', raise_exception=True)
 @ratelimit(key='user', rate='120/m', block=True)
 def actualizar_estado_aspirante_api(request):
     """
@@ -1513,11 +1514,21 @@ def confirmar_agendamiento(request, token, horario_id):
         messages.error(request, "El horario seleccionado ya no está disponible o ya tienes una cita."); return redirect('admisiones:vista_agendamiento', token=token)
 
     if request.method == 'POST':
-        CitaAgendada.objects.create(aspirante=aspirante, horario=horario, notas_adicionales=request.POST.get('notas', ''))
+        # cupos_ocupados es un conteo en vivo de citas_agendadas, no un campo
+        # con F() — sin lock, dos aspirantes podían leer "disponible" antes
+        # de que el otro confirme, y los dos quedar citados en el mismo slot
+        # (cupos_disponibles=1 típico en entrevistas 1-a-1). select_for_update
+        # sobre el horario serializa la confirmación; se revalida adentro.
+        with transaction.atomic():
+            horario_lock = HorarioDisponible.objects.select_for_update().get(pk=horario.pk)
+            if not horario_lock.esta_disponible or hasattr(aspirante, 'cita_agendada'):
+                messages.error(request, "El horario seleccionado ya no está disponible o ya tienes una cita.")
+                return redirect('admisiones:vista_agendamiento', token=token)
+            CitaAgendada.objects.create(aspirante=aspirante, horario=horario_lock, notas_adicionales=request.POST.get('notas', ''))
         messages.success(request, f"¡Tu cita ha sido agendada exitosamente!"); return redirect('admisiones:portal_postulante_pagado', token=token)
-    
+
     context = {'aspirante': aspirante, 'horario': horario, 'titulo_pagina': "Confirmar Cita"}
-    return render(request, 'admisiones/confirmar_cita.html', context) 
+    return render(request, 'admisiones/confirmar_cita.html', context)
 
 @csrf_exempt
 def mercadopago_webhook(request):
