@@ -212,14 +212,41 @@ guarda en el mismo campo `cufe`. Configura los rangos en la página de Configura
 - Es **seguro**: el ajuste contable solo se aplica si la nota se **validó** en la DIAN.
   Si Factus rechaza la nota, queda en ERROR y **no** se toca la contabilidad.
 
-### 8.2 ⚠️ Endpoint de Nota Débito (pendiente de confirmar)
-En el sandbox, `POST /v2/debit-notes/validate` responde **405** (la ruta existe pero no
-acepta POST), y las variantes dan 404. La doc de Factus bloquea el scraping, así que el
-**endpoint exacto de creación de nota débito debe confirmarse con Factus** (soporte/doc).
-La UI, la lógica y la contabilidad ya están listas: cuando se conozca la ruta correcta,
-es **cambiar 1 línea** en `services.crear_nota_debito`. Mientras tanto, la nota débito
-falla de forma controlada (estado ERROR, sin afectar la contabilidad).
-La **nota crédito funciona end-to-end** (es la que cubre anulaciones/devoluciones).
+### 8.2 ⚠️ Nota Débito — esquema corregido, PENDIENTE de verificar en sandbox real
+En un intento anterior, `POST /v2/debit-notes/validate` respondió **405** en sandbox.
+La documentación oficial de Factus (`developers.factus.com.co/notas-debito/crear-y-validar/`)
+confirma que **el endpoint y el método SÍ son correctos** (`POST /v2/debit-notes/validate`);
+lo que no coincidía era el **esquema del body**, que para nota débito es distinto al de
+factura/nota-crédito:
+  - `customization_id` (nuevo, requerido — `"30"` cuando se referencia una factura vía `bill_number`).
+  - Montos (`price`, `amount`) y `quantity` como **STRING**, no número.
+  - `customer` usa claves `*_code` (`legal_organization_code`, `tribute_code`,
+    `municipality_code`, `+ responsibilities`) en vez de las `*_id` que usan
+    factura/nota-crédito.
+
+Esto ya está corregido en `payload.construir_payload_nota` (rama específica para
+`NOTA_DEBITO`, ver `_customer_para_nota_debito`). **Falta un paso**: verificarlo contra
+el sandbox real de Factus (este entorno no tiene credenciales Factus para probar en
+vivo) antes de emitir una nota débito real a un colegio. Si al probarlo persiste el 405,
+revisar si la cuenta Factus de esa institución tiene **nota débito habilitada** por
+soporte (puede ser un permiso de cuenta, no de API). Mientras no se confirme, la nota
+débito sigue fallando de forma controlada (estado ERROR, sin afectar la contabilidad).
+La **nota crédito funciona end-to-end** (es la que cubre anulaciones/devoluciones) y
+**no se tocó** en esta corrección.
+
+### 8.3 Municipio DIAN del cliente — ahora se resuelve de verdad (antes: fijo en Bogotá)
+`payload._municipio_id` enviaba siempre `"980"` (Bogotá) porque leía un atributo
+(`municipio_dane_id`) que no existe en `InstitucionEducativa`. Ahora resuelve el
+municipio real de la institución (prioridad: `institucion.simat_municipio_etc.nombre`
+—catálogo DIVIPOLA oficial ya usado por SIMAT—, si no, el texto libre
+`ciudad_departamento`) contra el **catálogo propio de Factus** (`GET /v2/municipalities`,
+vía `FactusClient.listar_municipios`, cacheado 24h), por coincidencia de nombre. Si no
+hay nombre configurado, no hay credenciales Factus, o el catálogo falla por cualquier
+razón, sigue cayendo a `"980"` — nunca bloquea la emisión por esto. **Pendiente**: el
+mismo "falta probar contra Factus real" de 8.2, ya que tampoco hay credenciales en este
+entorno para confirmar que el nombre de municipio hace *match* tal cual lo devuelve
+Factus (acentos/sufijos como "D.C." ya se normalizan, pero conviene revisar 1-2 colegios
+reales al activarlo).
 
 ---
 
