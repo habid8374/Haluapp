@@ -2677,11 +2677,15 @@ def registrar_editar_calificacion(request, actividad_pk, estudiante_pk):
             or (curso.enfasis_id and estudiante.enfasis_id != curso.enfasis_id)):
         messages.error(request, "El estudiante no pertenece a este curso o institución.")
         return redirect('gestion_academica:listar_estudiantes_para_calificar', actividad_pk=actividad.pk)
-    
+
+    if request.method == 'POST' and curso.periodo_academico.notas_cerradas and not request.user.is_superuser:
+        messages.error(request, _("Las notas del %(periodo)s están cerradas. No se pueden modificar calificaciones.") % {'periodo': curso.periodo_academico.nombre})
+        return redirect('gestion_academica:listar_estudiantes_para_calificar', actividad_pk=actividad.pk)
+
     calificacion_obj, created = Calificacion.objects.get_or_create(
         actividad_calificable=actividad,
         estudiante=estudiante,
-        defaults={'registrada_por': request.user.docente if hasattr(request.user, 'docente') else None, 'institucion': actividad.institucion} 
+        defaults={'registrada_por': request.user.docente if hasattr(request.user, 'docente') else None, 'institucion': actividad.institucion}
     )
 
     if request.method == 'POST':
@@ -3877,10 +3881,11 @@ def docente_libro_de_notas_por_curso(request, curso_pk):
         if es_coordinador and not request.user.is_superuser:
             messages.warning(request, _("Los coordinadores pueden consultar el libro de notas pero no modificar calificaciones."))
             return redirect('gestion_academica:docente_libro_de_notas_por_curso', curso_pk=curso.pk)
-        # Bloqueo de notas: si el período activo tiene notas cerradas, solo superusuario puede editar
-        _periodo_activo = PeriodoAcademico.objects.filter(institucion=curso.institucion, activo=True).first()
-        if _periodo_activo and _periodo_activo.notas_cerradas and not request.user.is_superuser:
-            messages.error(request, _("Las notas del %(periodo)s están cerradas. No se pueden modificar calificaciones.") % {'periodo': _periodo_activo.nombre})
+        # Bloqueo de notas: si el período DEL CURSO (no necesariamente el
+        # "activo" de la institución) tiene notas cerradas, solo superusuario
+        # puede editar. Un curso puede ser de un período distinto al activo.
+        if curso.periodo_academico.notas_cerradas and not request.user.is_superuser:
+            messages.error(request, _("Las notas del %(periodo)s están cerradas. No se pueden modificar calificaciones.") % {'periodo': curso.periodo_academico.nombre})
             return redirect('gestion_academica:docente_libro_de_notas_por_curso', curso_pk=curso.pk)
         with transaction.atomic():
             calificaciones_a_actualizar = []
@@ -7639,6 +7644,11 @@ class CalificarEntregaView(LoginRequiredMixin, UpdateView):
 
     def form_valid(self, form):
         """Se ejecuta cuando el formulario es válido, antes de guardar."""
+        periodo = self.object.deber.curso.periodo_academico
+        if periodo.notas_cerradas and not self.request.user.is_superuser:
+            messages.error(self.request, _("Las notas del %(periodo)s están cerradas. No se pueden modificar calificaciones.") % {'periodo': periodo.nombre})
+            return redirect(self.success_url)
+
         # Tu lógica de sincronización se mantiene aquí
         entrega = form.save(commit=False)
         entrega.fecha_calificacion = timezone.now()
@@ -11855,6 +11865,12 @@ def guardar_libro_notas_api_view(request, curso_pk):
         curso = get_object_or_404(get_filtered_queryset(Curso, request.user), pk=curso_pk)
         if not curso.docentes_asignados.filter(pk=user.docente.pk).exists():
             return Response({'error': 'No tienes permiso para guardar notas en este curso.'}, status=403)
+
+        if curso.periodo_academico.notas_cerradas and not user.is_superuser:
+            return Response(
+                {'error': f'Las notas del {curso.periodo_academico.nombre} están cerradas. No se pueden modificar calificaciones.'},
+                status=403,
+            )
 
         # request.data contiene el JSON que envía la app
         calificaciones_data = request.data
