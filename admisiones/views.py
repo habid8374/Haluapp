@@ -992,15 +992,44 @@ def reintentar_lote_importacion(request, lote_id):
         )
         return redirect('admisiones:lote_importacion_detalle', lote_id=lote_origen.pk)
 
+    if lote_origen.esta_atascado:
+        # El proceso se interrumpió (reinicio del sistema) y quedó marcado
+        # "En proceso" para siempre, sin que nadie lo detectara. Lo cerramos
+        # como fallido antes de reintentar, para que no quede duplicado en
+        # dos estados "activos" a la vez.
+        lote_origen.estado = LoteImportacionAspirantes.Estado.FALLIDO
+        lote_origen.mensaje_error_general = (
+            "El proceso se interrumpió inesperadamente (reinicio del sistema) y no pudo continuar."
+        )
+        lote_origen.save(update_fields=['estado', 'mensaje_error_general'])
+
     if not lote_origen.archivo or not lote_origen.archivo.name:
         messages.error(request, "El lote original ya no tiene archivo asociado.")
         return redirect('admisiones:lote_importacion_detalle', lote_id=lote_origen.pk)
 
-    # Creamos un NUEVO lote apuntando al mismo archivo (no movemos bytes).
+    # La tarea lee primero `archivo_bytes` (BD) y solo si está vacío cae a
+    # `archivo.path`, que NO existe con almacenamiento S3/R2 (django-storages
+    # lanza NotImplementedError) — sin copiar los bytes aquí, el reintento
+    # fallaba siempre en producción. Si el lote original tampoco tiene
+    # `archivo_bytes` (uno muy antiguo), los leemos del storage ahora mismo.
+    archivo_bytes = bytes(lote_origen.archivo_bytes) if lote_origen.archivo_bytes else None
+    if not archivo_bytes:
+        try:
+            archivo_bytes = lote_origen.archivo.read()
+        except Exception:
+            logger.exception("No se pudo leer el archivo del lote #%s para reintentarlo.", lote_origen.pk)
+            messages.error(
+                request,
+                "No se pudo leer el archivo original de este lote. Sube de nuevo el archivo Excel para reintentar la importación.",
+            )
+            return redirect('admisiones:lote_importacion_detalle', lote_id=lote_origen.pk)
+
+    # Creamos un NUEVO lote con una copia de los bytes del archivo original.
     nuevo_lote = LoteImportacionAspirantes.objects.create(
         institucion=lote_origen.institucion,
         creado_por=request.user,
         archivo=lote_origen.archivo.name,
+        archivo_bytes=archivo_bytes,
         nombre_original=f"[reintento de #{lote_origen.pk}] {lote_origen.nombre_original}",
         dry_run=lote_origen.dry_run,
     )

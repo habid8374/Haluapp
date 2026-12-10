@@ -724,6 +724,14 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'finanzas.enviar_recordatorios_task',
         'schedule': crontab(hour=8, minute=0),
     },
+    # Recupera lotes de cargue masivo de admisiones que quedaron "atascados"
+    # en EN_PROCESO porque el worker murió a mitad de proceso (OOM, redeploy).
+    # Sin esto, el usuario no tenía ningún botón en la interfaz para
+    # recuperarse — solo /admin/.
+    'detectar-lotes-importacion-atascados': {
+        'task': 'admisiones.detectar_lotes_importacion_atascados',
+        'schedule': crontab(minute='*/15'),
+    },
 }
 
 # ── SENTRY — monitoreo de errores en producción ───────────────────────────────

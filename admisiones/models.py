@@ -980,6 +980,21 @@ class LoteImportacionAspirantes(models.Model):
     def puede_cancelarse(self):
         return self.estado in (self.Estado.PENDIENTE, self.Estado.EN_PROCESO)
 
+    # Más que el hard time_limit de la tarea (35 min): si sigue EN_PROCESO
+    # pasado esto, el worker murió a mitad de camino (OOM, redeploy, SIGKILL
+    # por time_limit) y, por CELERY_TASK_ACKS_LATE, el reintento automático de
+    # Celery ya no hace nada (ve el lote en EN_PROCESO y se omite) — queda
+    # "zombie" para siempre sin esto.
+    MINUTOS_ATASCADO = 40
+
+    @property
+    def esta_atascado(self):
+        if self.estado != self.Estado.EN_PROCESO or not self.fecha_inicio:
+            return False
+        from django.utils import timezone
+        import datetime as _dt
+        return timezone.now() - self.fecha_inicio > _dt.timedelta(minutes=self.MINUTOS_ATASCADO)
+
     @property
     def puede_reintentarse(self):
-        return self.estado in (self.Estado.FALLIDO, self.Estado.CANCELADO)
+        return self.estado in (self.Estado.FALLIDO, self.Estado.CANCELADO) or self.esta_atascado
