@@ -477,13 +477,18 @@ Orienta al acudiente sobre cómo usar la plataforma para hacer seguimiento a sus
 
             tool_function = tools_disponibles[tool_name]
             co_vars = tool_function.__code__.co_varnames
-            if 'institucion_id' in co_vars and 'institucion_id' not in tool_args:
+            # SIEMPRE forzamos estos identificadores al usuario autenticado de la
+            # sesión, sobrescribiendo cualquier valor que el modelo de IA haya
+            # podido incluir en su function_call (la IA puede ser inducida por el
+            # propio mensaje del usuario a "pedir" datos de otra persona/colegio;
+            # nunca debemos confiar en un id que venga de la respuesta del modelo).
+            if 'institucion_id' in co_vars:
                 tool_args['institucion_id'] = institucion.id
-            if 'docente_usuario_id' in co_vars and 'docente_usuario_id' not in tool_args:
+            if 'docente_usuario_id' in co_vars:
                 tool_args['docente_usuario_id'] = request.user.id
-            if 'estudiante_usuario_id' in co_vars and 'estudiante_usuario_id' not in tool_args:
+            if 'estudiante_usuario_id' in co_vars:
                 tool_args['estudiante_usuario_id'] = request.user.id
-            if 'familiar_usuario_id' in co_vars and 'familiar_usuario_id' not in tool_args:
+            if 'familiar_usuario_id' in co_vars:
                 tool_args['familiar_usuario_id'] = request.user.id
 
             try:

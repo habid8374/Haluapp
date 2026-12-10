@@ -248,8 +248,12 @@ class GradoForm(forms.ModelForm):
                 institucion = user.institucion_asociada
                 self.fields['siguiente_grado'].queryset = Grado.objects.filter(institucion=institucion)
                 self.fields['nivel_escolaridad'].queryset = NivelEscolaridad.objects.filter(institucion=institucion)
-                # Ocultamos el campo de institución para usuarios no-superadmin
+                # Ocultamos el campo de institución para usuarios no-superadmin y
+                # limitamos su queryset a su propia institución: así, aunque alguien
+                # manipule el valor enviado en el campo oculto, la validación del
+                # formulario lo rechaza (no puede mover el grado a otro colegio).
                 if 'institucion' in self.fields:
+                    self.fields['institucion'].queryset = InstitucionEducativa.objects.filter(pk=institucion.pk)
                     self.fields['institucion'].widget = forms.HiddenInput()
                     self.fields['institucion'].initial = institucion
 
@@ -978,7 +982,12 @@ class ActividadCalificableForm(forms.ModelForm):
         # Filtramos los QuerySets para que solo se muestren las opciones relevantes
         if request and hasattr(request.user, 'institucion_asociada'):
             institucion = request.user.institucion_asociada
-            self.fields['curso'].queryset = Curso.objects.filter(institucion=institucion)
+            cursos_qs = Curso.objects.filter(institucion=institucion)
+            # Un docente solo puede crear/editar actividades en SUS cursos asignados,
+            # nunca en los de otro docente del mismo colegio.
+            if getattr(request.user, 'rol', '') == 'docente':
+                cursos_qs = cursos_qs.filter(docentes_asignados__usuario=request.user)
+            self.fields['curso'].queryset = cursos_qs
             self.fields['tipo_actividad'].queryset = TipoActividad.objects.filter(institucion=institucion)
 
 
@@ -1062,7 +1071,12 @@ class DeberForm(forms.ModelForm):
             self.fields['institucion'].queryset = InstitucionEducativa.objects.filter(pk=institucion_usuario.pk)
             self.fields['institucion'].initial = institucion_usuario
             self.fields['institucion'].disabled = True
-            self.fields['curso'].queryset = Curso.objects.filter(institucion=institucion_usuario).order_by('grado__orden')
+            cursos_qs = Curso.objects.filter(institucion=institucion_usuario)
+            # Un docente solo puede crear/editar deberes en SUS cursos asignados,
+            # nunca en los de otro docente del mismo colegio.
+            if getattr(request.user, 'rol', '') == 'docente':
+                cursos_qs = cursos_qs.filter(docentes_asignados__usuario=request.user)
+            self.fields['curso'].queryset = cursos_qs.order_by('grado__orden')
             self.fields['tipo_actividad'].queryset = TipoActividad.objects.filter(institucion=institucion_usuario).order_by('nombre')
         else:
             # Para el superusuario, el queryset de cursos empieza vacío.
@@ -1113,15 +1127,24 @@ class EntregaDeberForm(forms.ModelForm):
         if not request:
             return
 
-        # Tu lógica para deshabilitar campos según el rol es perfecta y se mantiene.
+        # IMPORTANTE: 'readonly' es solo un atributo HTML — el navegador no deja
+        # editar el campo, pero Django SÍ procesa el valor que venga en el POST
+        # (un estudiante podía quitar el atributo en el navegador y autocalificarse).
+        # 'disabled=True' es la forma correcta en Django: el valor enviado se
+        # descarta y el campo se llena con el valor inicial/de la instancia.
         if hasattr(request.user, 'rol') and request.user.rol == 'estudiante':
             self.fields['calificacion_obtenida'].widget.attrs['readonly'] = True
+            self.fields['calificacion_obtenida'].disabled = True
             self.fields['comentarios_docente'].widget.attrs['readonly'] = True
+            self.fields['comentarios_docente'].disabled = True
             self.fields['fecha_calificacion'].widget.attrs['readonly'] = True
+            self.fields['fecha_calificacion'].disabled = True
         elif hasattr(request.user, 'rol') and request.user.rol == 'docente':
             # Cuando el docente califica, no debe poder editar lo que subió el estudiante.
             self.fields['archivo_adjunto_estudiante'].widget = forms.HiddenInput() # Ocultamos el campo
+            self.fields['archivo_adjunto_estudiante'].disabled = True
             self.fields['comentarios_estudiante'].widget.attrs['readonly'] = True
+            self.fields['comentarios_estudiante'].disabled = True
 
 class PlanCurricularForm(forms.ModelForm):
     class Meta:

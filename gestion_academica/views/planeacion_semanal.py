@@ -116,6 +116,10 @@ def malla_curricular_list(request):
     grados   = Grado.objects.filter(institucion=institucion).order_by('orden')
 
     if request.method == 'POST':
+        rol = getattr(request.user, 'rol', '') or ''
+        if not request.user.is_superuser and rol not in ('coordinador', 'administrador'):
+            messages.error(request, 'No tienes permiso para crear mallas curriculares.')
+            return redirect('gestion_academica:malla_curricular_list')
         materia_id  = request.POST.get('materia')
         grado_id    = request.POST.get('grado')
         año_lectivo = request.POST.get('año_lectivo', año_actual)
@@ -597,7 +601,8 @@ def plan_semanal_crear(request):
         curso_id        = request.POST.get('curso')
         semana_inicio_s = request.POST.get('semana_inicio')  # YYYY-MM-DD
         try:
-            curso = get_object_or_404(Curso, pk=curso_id, institucion=institucion)
+            # Solo puede planear en SUS cursos asignados, no en los de otro docente.
+            curso = get_object_or_404(Curso, pk=curso_id, institucion=institucion, docentes_asignados=docente)
             semana_inicio = date.fromisoformat(semana_inicio_s)
             # Normalizar al lunes de esa semana
             semana_inicio = semana_inicio - timedelta(days=semana_inicio.weekday())
