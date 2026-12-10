@@ -8,6 +8,7 @@ racha sin bajar de nivel (no hay "downleveling" en v1).
 """
 import random
 
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -50,29 +51,37 @@ def calcular_es_fluido(nivel, tiempo_respuesta_ms, cambios_antes_de_enviar):
 def procesar_respuesta(dominio: DominioDBA, es_correcta: bool, es_fluido: bool = True) -> DominioDBA:
     """Actualiza el estado de dominio de un estudiante sobre un DBA a
     partir de un intento. Persiste el cambio y devuelve el dominio
-    actualizado."""
-    dominio.intentos_totales += 1
-    if es_correcta:
-        dominio.aciertos_totales += 1
-        dominio.racha_actual += 1
-        dominio.racha_maxima = max(dominio.racha_maxima, dominio.racha_actual)
-        dominio.racha_fluida_actual = dominio.racha_fluida_actual + 1 if es_fluido else 0
-        if dominio.racha_actual >= UMBRAL_RACHA:
-            indice_actual = _ORDEN_NIVELES.index(dominio.nivel_actual)
-            if indice_actual < len(_ORDEN_NIVELES) - 1:
-                dominio.nivel_actual = _ORDEN_NIVELES[indice_actual + 1]
-                dominio.racha_actual = 0
-                dominio.racha_fluida_actual = 0
-            elif not dominio.dominado and dominio.racha_fluida_actual >= UMBRAL_RACHA:
-                dominio.dominado = True
-                dominio.fecha_dominado = timezone.now()
-    else:
-        dominio.racha_actual = 0
-        dominio.racha_fluida_actual = 0
-    dominio.save()
+    actualizado.
 
-    from .calificacion import sincronizar_calificaciones_para_dominio
-    sincronizar_calificaciones_para_dominio(dominio)
+    Vuelve a leer el registro con ``select_for_update()`` dentro de una
+    transacción antes de mutarlo: evita que dos respuestas casi
+    simultáneas (doble clic, dos pestañas, reintento de red) lean la misma
+    racha y la segunda escritura pierda el incremento de la primera."""
+    with transaction.atomic():
+        dominio = DominioDBA.objects.select_for_update().get(pk=dominio.pk)
+
+        dominio.intentos_totales += 1
+        if es_correcta:
+            dominio.aciertos_totales += 1
+            dominio.racha_actual += 1
+            dominio.racha_maxima = max(dominio.racha_maxima, dominio.racha_actual)
+            dominio.racha_fluida_actual = dominio.racha_fluida_actual + 1 if es_fluido else 0
+            if dominio.racha_actual >= UMBRAL_RACHA:
+                indice_actual = _ORDEN_NIVELES.index(dominio.nivel_actual)
+                if indice_actual < len(_ORDEN_NIVELES) - 1:
+                    dominio.nivel_actual = _ORDEN_NIVELES[indice_actual + 1]
+                    dominio.racha_actual = 0
+                    dominio.racha_fluida_actual = 0
+                elif not dominio.dominado and dominio.racha_fluida_actual >= UMBRAL_RACHA:
+                    dominio.dominado = True
+                    dominio.fecha_dominado = timezone.now()
+        else:
+            dominio.racha_actual = 0
+            dominio.racha_fluida_actual = 0
+        dominio.save()
+
+        from .calificacion import sincronizar_calificaciones_para_dominio
+        sincronizar_calificaciones_para_dominio(dominio)
 
     return dominio
 

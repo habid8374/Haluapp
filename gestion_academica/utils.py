@@ -267,9 +267,18 @@ def obtener_desempeno(nota, institucion):
 def registrar_inasistencias_docentes(institucion, fecha=None):
     """
     Recorre todos los docentes de la institución y crea registros AUSENTE si no marcaron.
+
+    Espejo de ``registrar_inasistencias_estudiantes``: solo opera sobre fechas
+    pasadas (el día en curso todavía puede recibir el escaneo del docente —
+    marcar ausencias prematuras sería incorrecto) y usa ``bulk_create`` con
+    ``ignore_conflicts`` para tolerar llamadas concurrentes sin lanzar
+    ``IntegrityError`` contra el ``unique_together`` (docente, dia).
     """
+    hoy = timezone.localdate()
     if fecha is None:
-        fecha = timezone.localdate()
+        fecha = hoy
+    if fecha >= hoy:
+        return
 
     docentes = Docente.objects.filter(institucion=institucion)
     registrados = RegistroAsistenciaDocente.objects.filter(
@@ -278,14 +287,18 @@ def registrar_inasistencias_docentes(institucion, fecha=None):
 
     inasistentes = docentes.exclude(pk__in=registrados)
 
-    for docente in inasistentes:
-        RegistroAsistenciaDocente.objects.create(
+    nuevos = [
+        RegistroAsistenciaDocente(
             docente=docente,
             estado=RegistroAsistenciaDocente.Estado.AUSENTE,
             dia=fecha,
             institucion=institucion,
             registrado_por=None,
         )
+        for docente in inasistentes
+    ]
+    if nuevos:
+        RegistroAsistenciaDocente.objects.bulk_create(nuevos, ignore_conflicts=True)
 
 def registrar_inasistencias_estudiantes(institucion, fecha=None):
     """

@@ -166,6 +166,20 @@ class CuentaPorCobrarEstudianteManager(models.Manager):
             resultado.mensaje = f"El estudiante {estudiante} no tiene institución."
             return resultado
 
+        # Colegio OFICIAL/público: por la política de gratuidad educativa no
+        # se le cobra matrícula ni pensión a sus estudiantes, sin excepción
+        # — independientemente de si alguien dejó encendido
+        # 'usa_modulo_financiero'. Mismo criterio que ya bloquea la pantalla
+        # de finanzas y la facturación electrónica (ver finanzas/mixins.py).
+        if getattr(institucion, 'tipo_institucion', 'privado') == 'publico':
+            resultado.motivo_falla = "institucion_publica"
+            resultado.mensaje = (
+                "Esta institución es de carácter oficial/público; por la política "
+                "de gratuidad educativa no se generan cuentas de cobro a sus "
+                "estudiantes."
+            )
+            return resultado
+
         # Módulo financiero desactivado para esta institución: no se generan
         # cuentas de cobro (los pagos se manejan por fuera de la plataforma).
         if not getattr(institucion, 'usa_modulo_financiero', True):

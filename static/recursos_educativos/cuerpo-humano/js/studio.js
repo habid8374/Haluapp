@@ -420,7 +420,7 @@ function updateEducationalPanels(id) {
   els.lessonFact.textContent = organo.datoCurioso;
 }
 
-function updateProgress() {
+function updateProgress(piezaRecienColocada) {
   const count = state.placed.size;
   const total = ORDER.length;
   if (els.pieceCounter) {
@@ -437,15 +437,20 @@ function updateProgress() {
   const pill = document.getElementById("halu-piezas-label");
   if (pill) pill.textContent = `${count}/13 piezas`;
 
-  // Reportar progreso al servidor HALU
-  if (window.API_PROGRESO_URL && window.CSRF_TOKEN) {
+  // Reportar al servidor HALU qué pieza concreta se acaba de colocar (no un
+  // contador): el servidor valida el ID contra su propia lista de piezas
+  // válidas y lleva la cuenta él mismo, así nadie puede autocalificarse
+  // enviando directamente un número alto desde la consola del navegador.
+  // Solo se reporta cuando de verdad se coloca una pieza nueva (no al
+  // deshacer, reiniciar o cargar la página).
+  if (piezaRecienColocada && window.API_PROGRESO_URL && window.CSRF_TOKEN) {
     fetch(window.API_PROGRESO_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-CSRFToken": window.CSRF_TOKEN,
       },
-      body: JSON.stringify({ piezas_colocadas: count }),
+      body: JSON.stringify({ pieza_id: piezaRecienColocada }),
     }).catch(() => {}); // Falla silenciosamente
   }
 }
@@ -516,7 +521,7 @@ function placePiece(piece) {
   state.activeId = null;
   updateMarkerStates();
   updateEducationalPanels(piece.id);
-  updateProgress();
+  updateProgress(piece.id);
   renderPieceGrid();
   toast(`${organosById.get(piece.id).nombre} colocado`);
   pulsePiece(piece.live);

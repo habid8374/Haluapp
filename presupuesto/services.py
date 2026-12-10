@@ -140,6 +140,69 @@ def causar_obligacion(*, rp: RP, valor: Decimal, soporte, usuario) -> Obligacion
 
 
 @transaction.atomic
+def anular_cdp(*, cdp: CDP, motivo: str, usuario) -> CDP:
+    """Anula un CDP. Bloquea la fila con select_for_update() antes de
+    comprobar que no tenga RP asociados — mismo candado que expedir_cdp/
+    crear_rp, para que un RP creado contra este CDP justo mientras se
+    procesa la anulación no quede comprometido contra un CDP ya anulado."""
+    cdp = CDP.objects.select_for_update().get(pk=cdp.pk)
+    if cdp.total_comprometido_rp > 0:
+        raise ValidationError('No se puede anular: ya tiene Registros Presupuestales (RP) asociados.')
+    cdp.estado = CDP.Estado.ANULADO
+    cdp.anulado_motivo = motivo
+    cdp.save(update_fields=['estado', 'anulado_motivo'])
+    return cdp
+
+
+@transaction.atomic
+def anular_rp(*, rp: RP, motivo: str, usuario) -> RP:
+    rp = RP.objects.select_for_update().get(pk=rp.pk)
+    if rp.total_obligado > 0:
+        raise ValidationError('No se puede anular: ya tiene Obligaciones asociadas.')
+    rp.estado = RP.Estado.ANULADO
+    rp.anulado_motivo = motivo
+    rp.save(update_fields=['estado', 'anulado_motivo'])
+    cdp = CDP.objects.select_for_update().get(pk=rp.cdp_id)
+    if cdp.estado == CDP.Estado.AGOTADO:
+        cdp.estado = CDP.Estado.VIGENTE
+        cdp.save(update_fields=['estado'])
+    return rp
+
+
+@transaction.atomic
+def anular_obligacion(*, obligacion: Obligacion, motivo: str, usuario) -> Obligacion:
+    obligacion = Obligacion.objects.select_for_update().get(pk=obligacion.pk)
+    if obligacion.total_pagado > 0:
+        raise ValidationError('No se puede anular: ya tiene Órdenes de Pago asociadas.')
+    obligacion.estado = Obligacion.Estado.ANULADA
+    obligacion.anulado_motivo = motivo
+    obligacion.save(update_fields=['estado', 'anulado_motivo'])
+    rp = RP.objects.select_for_update().get(pk=obligacion.rp_id)
+    if rp.estado == RP.Estado.LIQUIDADO:
+        rp.estado = RP.Estado.VIGENTE
+        rp.save(update_fields=['estado'])
+    return obligacion
+
+
+@transaction.atomic
+def anular_orden_pago(*, orden: OrdenDePago, motivo: str, usuario) -> OrdenDePago:
+    orden = OrdenDePago.objects.select_for_update().get(pk=orden.pk)
+    if hasattr(orden, 'comprobante_contable'):
+        raise ValidationError(
+            'No se puede anular: ya tiene un comprobante contable. '
+            'Usa la opción de reversar el comprobante en su lugar.'
+        )
+    orden.estado = OrdenDePago.Estado.ANULADA
+    orden.anulado_motivo = motivo
+    orden.save(update_fields=['estado', 'anulado_motivo'])
+    obligacion = Obligacion.objects.select_for_update().get(pk=orden.obligacion_id)
+    if obligacion.estado == Obligacion.Estado.PAGADA:
+        obligacion.estado = Obligacion.Estado.VIGENTE
+        obligacion.save(update_fields=['estado'])
+    return orden
+
+
+@transaction.atomic
 def generar_orden_pago(*, obligacion: Obligacion, usuario) -> OrdenDePago:
     """Crea la Orden de Pago SIN retenciones (total_retenciones=0). Las
     retenciones se agregan itemizadas después con `agregar_retencion()` —

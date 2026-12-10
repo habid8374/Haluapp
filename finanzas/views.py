@@ -676,14 +676,23 @@ def registrar_pago(request, cuenta_id):
         cuenta = get_object_or_404(CuentaPorCobrarEstudiante, id=cuenta_id, institucion=request.user.institucion_asociada)
 
     if request.method == 'POST':
-        form = PagoForm(request.POST, cuenta=cuenta)
-        if form.is_valid():
-            pago = form.save(commit=False)
-            pago.cuenta = cuenta
-            pago.estudiante = cuenta.estudiante
-            pago.institucion = cuenta.institucion
-            pago.registrado_por = request.user
-            pago.save() # El signal post_save actualizará el estado de la cuenta a 'PAGADO'
+        with transaction.atomic():
+            # Bloquea la cuenta antes de validar el saldo: un pago en efectivo
+            # no tiene referencia_transaccion (no lo protege esa restricción
+            # única), así que sin este candado un doble clic podría crear dos
+            # pagos que entre ambos superen el saldo pendiente real.
+            cuenta = CuentaPorCobrarEstudiante.objects.select_for_update().get(pk=cuenta.pk)
+            form = PagoForm(request.POST, cuenta=cuenta)
+            if form.is_valid():
+                pago = form.save(commit=False)
+                pago.cuenta = cuenta
+                pago.estudiante = cuenta.estudiante
+                pago.institucion = cuenta.institucion
+                pago.registrado_por = request.user
+                pago.save() # El signal post_save actualizará el estado de la cuenta a 'PAGADO'
+            else:
+                pago = None
+        if pago is not None:
 
             # Modo B (facturación electrónica automática): no-op salvo que la
             # institución tenga el módulo operativo + emisión automática activada.

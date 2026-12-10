@@ -191,6 +191,13 @@ def crear_conceptos_pago_para_nivel(sender, instance, created, **kwargs):
         )
         return
 
+    # Colegio oficial/público: no se generan conceptos de cobro (matrícula/
+    # pensión) — por la política de gratuidad educativa no se le cobra a sus
+    # estudiantes. Mismo criterio que ya bloquea la pantalla de finanzas,
+    # la facturación electrónica y sincronizar_cuentas_automaticas.
+    if getattr(instance.institucion, 'tipo_institucion', 'privado') == 'publico':
+        return
+
     # Diferimos al commit para que la sincronización de conceptos no entre
     # en una transacción que aún puede revertirse (importación masiva,
     # vista que falla después del save, etc.).

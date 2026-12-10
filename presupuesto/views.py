@@ -673,13 +673,11 @@ def anular_cdp(request, pk):
     if guard:
         return guard
     cdp = get_object_or_404(CDP, pk=pk, **_filtro_institucion(request))
-    if cdp.total_comprometido_rp > 0:
-        messages.error(request, 'No se puede anular: ya tiene Registros Presupuestales (RP) asociados.')
-    else:
-        cdp.estado = CDP.Estado.ANULADO
-        cdp.anulado_motivo = request.POST.get('motivo', '')
-        cdp.save(update_fields=['estado', 'anulado_motivo'])
+    try:
+        services.anular_cdp(cdp=cdp, motivo=request.POST.get('motivo', ''), usuario=request.user)
         messages.success(request, 'CDP #%(num)s anulado.' % {'num': cdp.numero})
+    except ValidationError as e:
+        messages.error(request, e.message if hasattr(e, 'message') else str(e))
     return redirect('presupuesto:lista_cdp')
 
 
@@ -733,16 +731,11 @@ def anular_rp(request, pk):
     if guard:
         return guard
     rp = get_object_or_404(RP, pk=pk, **_filtro_institucion(request))
-    if rp.total_obligado > 0:
-        messages.error(request, 'No se puede anular: ya tiene Obligaciones asociadas.')
-    else:
-        rp.estado = RP.Estado.ANULADO
-        rp.anulado_motivo = request.POST.get('motivo', '')
-        rp.save(update_fields=['estado', 'anulado_motivo'])
-        if rp.cdp.estado == CDP.Estado.AGOTADO:
-            rp.cdp.estado = CDP.Estado.VIGENTE
-            rp.cdp.save(update_fields=['estado'])
+    try:
+        services.anular_rp(rp=rp, motivo=request.POST.get('motivo', ''), usuario=request.user)
         messages.success(request, 'RP #%(num)s anulado.' % {'num': rp.numero})
+    except ValidationError as e:
+        messages.error(request, e.message if hasattr(e, 'message') else str(e))
     return redirect('presupuesto:lista_rp')
 
 
@@ -794,16 +787,11 @@ def anular_obligacion(request, pk):
     if guard:
         return guard
     obligacion = get_object_or_404(Obligacion, pk=pk, **_filtro_institucion(request))
-    if obligacion.total_pagado > 0:
-        messages.error(request, 'No se puede anular: ya tiene Órdenes de Pago asociadas.')
-    else:
-        obligacion.estado = Obligacion.Estado.ANULADA
-        obligacion.anulado_motivo = request.POST.get('motivo', '')
-        obligacion.save(update_fields=['estado', 'anulado_motivo'])
-        if obligacion.rp.estado == RP.Estado.LIQUIDADO:
-            obligacion.rp.estado = RP.Estado.VIGENTE
-            obligacion.rp.save(update_fields=['estado'])
+    try:
+        services.anular_obligacion(obligacion=obligacion, motivo=request.POST.get('motivo', ''), usuario=request.user)
         messages.success(request, 'Obligación #%(num)s anulada.' % {'num': obligacion.numero})
+    except ValidationError as e:
+        messages.error(request, e.message if hasattr(e, 'message') else str(e))
     return redirect('presupuesto:lista_obligaciones')
 
 
@@ -938,16 +926,11 @@ def anular_orden_pago(request, pk):
     if guard:
         return guard
     orden = get_object_or_404(OrdenDePago, pk=pk, **_filtro_institucion(request))
-    if hasattr(orden, 'comprobante_contable'):
-        messages.error(request, 'No se puede anular: ya tiene un comprobante contable. Usa la opción de reversar el comprobante en su lugar.')
-        return redirect('presupuesto:lista_ordenes_pago')
-    orden.estado = OrdenDePago.Estado.ANULADA
-    orden.anulado_motivo = request.POST.get('motivo', '')
-    orden.save(update_fields=['estado', 'anulado_motivo'])
-    if orden.obligacion.estado == Obligacion.Estado.PAGADA:
-        orden.obligacion.estado = Obligacion.Estado.VIGENTE
-        orden.obligacion.save(update_fields=['estado'])
-    messages.success(request, 'Orden de Pago #%(num)s anulada.' % {'num': orden.numero})
+    try:
+        services.anular_orden_pago(orden=orden, motivo=request.POST.get('motivo', ''), usuario=request.user)
+        messages.success(request, 'Orden de Pago #%(num)s anulada.' % {'num': orden.numero})
+    except ValidationError as e:
+        messages.error(request, e.message if hasattr(e, 'message') else str(e))
     return redirect('presupuesto:lista_ordenes_pago')
 
 
