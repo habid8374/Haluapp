@@ -838,42 +838,67 @@ def eliminar_pago(request, pago_id):
         return redirect('finanzas:historial_cuentas_estudiante', estudiante_id=estudiante_id)
 
     if request.method == 'POST':
-        pago_info = {
-            'valor': pago.valor_pagado,
-            'fecha': pago.fecha_pago,
-            'concepto': pago.cuenta.concepto_pago.nombre_concepto,
-            'estudiante': pago.estudiante,
-            'institucion': pago.institucion
-        }
-        AuditoriaAccionPago.objects.create(
-            institucion=pago.institucion,
-            usuario=request.user,
-            accion='ELIMINACION',
-            pago_id=pago.pk,
-            estudiante=pago.estudiante,
-            cuenta_id=pago.cuenta_id,
-            valor_pago=pago.valor_pagado,
-            metodo_pago=pago.metodo_pago,
-            detalle=f"Pago eliminado. Concepto: {pago.cuenta.concepto_pago.nombre_concepto}",
-            datos_anteriores={
-                'valor_pagado': str(pago.valor_pagado),
-                'fecha_pago': str(pago.fecha_pago),
-                'metodo_pago': pago.metodo_pago,
-                'referencia_transaccion': pago.referencia_transaccion or '',
+        from facturacion_electronica.models import FacturaElectronica
+        tiene_factura_dian_vigente = pago.facturas_electronicas.filter(
+            tipo=FacturaElectronica.Tipo.FACTURA, estado=FacturaElectronica.Estado.VALIDADA,
+        ).exists()
+        if tiene_factura_dian_vigente:
+            messages.error(
+                request,
+                "Este pago ya tiene una factura electrónica validada ante la DIAN. "
+                "No se puede eliminar directamente: ve a Facturación Electrónica y emite una Nota Crédito para anularla primero."
+            )
+            return redirect('finanzas:historial_cuentas_estudiante', estudiante_id=estudiante_id)
+
+        with transaction.atomic():
+            # Bloquea el pago antes de re-validar: evita que un doble clic
+            # (o dos pestañas) dispare dos anulaciones concurrentes del
+            # mismo pago, cada una generando su propia auditoría/correo y
+            # pisando el recálculo de la cuenta asociada.
+            pago = PagoRegistrado.objects.select_for_update().get(pk=pago.pk)
+            if pago.anulado:
+                messages.info(request, "Este pago ya estaba eliminado/anulado — no hay nada más que hacer.")
+                return redirect('finanzas:historial_cuentas_estudiante', estudiante_id=estudiante_id)
+
+            pago_info = {
+                'valor': pago.valor_pagado,
+                'fecha': pago.fecha_pago,
                 'concepto': pago.cuenta.concepto_pago.nombre_concepto,
-            },
-        )
-        # Se ANULA en vez de borrar físicamente: el pago sigue existiendo
-        # para el rastro contable (por qué la cuenta volvió a quedar
-        # pendiente), igual que ya se hace con los reembolsos de Mercado
-        # Pago y las notas crédito. El signal de PagoRegistrado recalcula
-        # la cuenta al guardar (vuelve a PENDIENTE/VENCIDO según corresponda).
-        pago.anulado = True
-        pago.anulado_en = timezone.now()
-        pago.anulado_motivo = (
-            f"Eliminado manualmente por {request.user.get_full_name() or request.user.username}"
-        )
-        pago.save()
+                'estudiante': pago.estudiante,
+                'institucion': pago.institucion
+            }
+            AuditoriaAccionPago.objects.create(
+                institucion=pago.institucion,
+                usuario=request.user,
+                accion='ELIMINACION',
+                pago_id=pago.pk,
+                estudiante=pago.estudiante,
+                cuenta_id=pago.cuenta_id,
+                valor_pago=pago.valor_pagado,
+                metodo_pago=pago.metodo_pago,
+                detalle=f"Pago eliminado. Concepto: {pago.cuenta.concepto_pago.nombre_concepto}",
+                datos_anteriores={
+                    'valor_pagado': str(pago.valor_pagado),
+                    'fecha_pago': str(pago.fecha_pago),
+                    'metodo_pago': pago.metodo_pago,
+                    'referencia_transaccion': pago.referencia_transaccion or '',
+                    'concepto': pago.cuenta.concepto_pago.nombre_concepto,
+                },
+            )
+            # Se ANULA en vez de borrar físicamente: el pago sigue existiendo
+            # para el rastro contable (por qué la cuenta volvió a quedar
+            # pendiente), igual que ya se hace con los reembolsos de Mercado
+            # Pago y las notas crédito. El signal de PagoRegistrado recalcula
+            # la cuenta al guardar (vuelve a PENDIENTE/VENCIDO según corresponda).
+            # También bloqueamos la cuenta para que ese recálculo compita por
+            # el mismo lock que usa registrar_pago (evita lost-update).
+            CuentaPorCobrarEstudiante.objects.select_for_update().get(pk=pago.cuenta_id)
+            pago.anulado = True
+            pago.anulado_en = timezone.now()
+            pago.anulado_motivo = (
+                f"Eliminado manualmente por {request.user.get_full_name() or request.user.username}"
+            )
+            pago.save()
 
         try:
             # --- ✅ Lógica corregida para obtener el email del destinatario ---

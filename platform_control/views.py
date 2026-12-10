@@ -51,7 +51,10 @@ def _superadmin_required(view_func):
 # Login / Lock
 # ---------------------------------------------------------------------------
 
+@ratelimit(key='ip', rate='10/m', method='POST', block=True)
 def login_view(request):
+    import hmac
+
     from django.contrib.auth import authenticate, login as auth_login
 
     if (request.user.is_authenticated
@@ -64,12 +67,26 @@ def login_view(request):
         if form.is_valid():
             username = form.cleaned_data["username"]
             password = form.cleaned_data["password"]
+            clave_maestra = form.cleaned_data["clave_maestra"]
+
+            # Clave maestra: segundo secreto, independiente de la contraseña
+            # normal del sitio, que solo conoce el propietario de la
+            # plataforma. Si no está configurada en el servidor, el panel
+            # queda cerrado por completo (fail-closed), nunca abierto.
+            clave_maestra_configurada = settings.SUPERADMIN_MASTER_PASSWORD or ""
+            clave_maestra_valida = bool(clave_maestra_configurada) and hmac.compare_digest(
+                clave_maestra.encode("utf-8"), clave_maestra_configurada.encode("utf-8")
+            )
 
             user = authenticate(request, username=username, password=password)
-            if user is None:
-                messages.error(request, "Usuario o contraseña incorrectos.")
-            elif not user.is_superuser:
-                messages.error(request, "Esta área es exclusiva para super-administradores.")
+
+            # Un solo mensaje genérico para cualquier combinación de fallo
+            # (usuario inexistente, contraseña incorrecta, no-superusuario o
+            # clave maestra incorrecta): evita que este formulario sirva
+            # como oráculo para validar credenciales de CUALQUIER usuario
+            # de la plataforma, y no solo de super-administradores.
+            if user is None or not user.is_superuser or not clave_maestra_valida:
+                messages.error(request, "Credenciales incorrectas.")
             else:
                 auth_login(request, user)
                 try:

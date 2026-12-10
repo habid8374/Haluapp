@@ -26,6 +26,15 @@ class HealthCheckConsumer(AsyncWebsocketConsumer):
             await self.close(code=4403)
             return
 
+        # Mismo candado de sesión que exige cada vista HTTP del panel
+        # (_superadmin_required): is_superuser por sí solo NO basta, porque
+        # no implica haber pasado por el login del panel (clave maestra +
+        # 2FA) ni respeta "Bloquear panel" (lock_view borra esta clave).
+        session = self.scope.get("session") or {}
+        if not session.get("superadmin_autenticado"):
+            await self.close(code=4403)
+            return
+
         self.ejecucion_id = self.scope["url_route"]["kwargs"]["ejecucion_id"]
         self.group_name = f"healthcheck_{self.ejecucion_id}"
         await self.channel_layer.group_add(self.group_name, self.channel_name)

@@ -20,3 +20,12 @@ class SuperAdminLoginForm(forms.Form):
         }),
         strip=False,
     )
+    clave_maestra = forms.CharField(
+        label="Clave maestra",
+        widget=forms.PasswordInput(attrs={
+            "class": "form-control form-control-lg",
+            "placeholder": "Clave maestra del panel",
+            "autocomplete": "off",
+        }),
+        strip=False,
+    )

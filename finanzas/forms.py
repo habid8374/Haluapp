@@ -164,11 +164,32 @@ class ConfiguracionPagoForm(forms.ModelForm):
         }
         widgets = {
             'mp_public_key_test': forms.TextInput(attrs={'class': 'form-control'}),
-            'mp_access_token_test': forms.TextInput(attrs={'class': 'form-control'}),
+            'mp_access_token_test': forms.PasswordInput(attrs={'class': 'form-control', 'autocomplete': 'new-password'}, render_value=False),
             'mp_public_key_prod': forms.TextInput(attrs={'class': 'form-control'}),
-            'mp_access_token_prod': forms.TextInput(attrs={'class': 'form-control'}),
+            'mp_access_token_prod': forms.PasswordInput(attrs={'class': 'form-control', 'autocomplete': 'new-password'}, render_value=False),
             'mp_modo_produccion': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
         }
+
+    _CAMPOS_SECRETOS = ('mp_access_token_test', 'mp_access_token_prod')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # No mostramos el token real en el HTML (evita filtrarlo por DevTools/
+        # caché/pantallazos). Si ya hay uno guardado, lo indicamos sin revelarlo.
+        for campo in self._CAMPOS_SECRETOS:
+            if getattr(self.instance, campo, None):
+                self.fields[campo].help_text = (
+                    f"{self.fields[campo].help_text} Ya hay uno configurado: déjalo en blanco para mantenerlo, "
+                    "o escribe uno nuevo para reemplazarlo."
+                )
+
+    def clean(self):
+        cleaned = super().clean()
+        # Un campo de contraseña vacío NO debe borrar el secreto ya guardado.
+        for campo in self._CAMPOS_SECRETOS:
+            if not cleaned.get(campo):
+                cleaned[campo] = getattr(self.instance, campo, '') or ''
+        return cleaned
 # =========================================================================
 # FIN: NUEVO FORMULARIO
 # =========================================================================
