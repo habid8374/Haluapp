@@ -11,6 +11,7 @@ import logging
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
+from django.db import transaction
 from django.db.models import (
     Case, CharField, Count, DecimalField, Q, Sum, Value, When,
 )
@@ -558,8 +559,14 @@ class _OnboardingForm:
         return self._cleaned
 
 
+@transaction.atomic
 def _aprovisionar_colegio(cleaned: dict) -> dict:
-    """Crea la institución con toda su estructura y devuelve un dict con el resumen."""
+    """Crea la institución con toda su estructura y devuelve un dict con el resumen.
+
+    Todo en una sola transacción: si algo falla a mitad de camino (p. ej. al
+    crear el usuario administrador), no debe quedar un colegio a medias
+    (institución y grados creados pero sin nadie que pueda entrar a usarlo).
+    """
     import random
     import string
     from datetime import date
