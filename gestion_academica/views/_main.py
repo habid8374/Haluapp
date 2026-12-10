@@ -2560,9 +2560,21 @@ def realizar_entrega_deber(request, deber_pk):
         messages.error(request, _("Tu perfil de estudiante no está configurado."))
         return redirect('gestion_academica:inicio_academico')
 
-    deber = get_object_or_404(get_filtered_queryset(Deber, request.user, Deber.objects.select_related('curso__grado')), pk=deber_pk)
+    deber = get_object_or_404(get_filtered_queryset(Deber, request.user, Deber.objects.select_related('curso__grado', 'curso__periodo_academico')), pk=deber_pk)
 
-    if estudiante_actual.grado_actual != deber.curso.grado:
+    # Grado NO tiene dimensión de año (se reutiliza período tras período vía
+    # siguiente_grado), así que comparar solo el grado deja entregar deberes
+    # de un período ya cerrado hace años. Se exige además que el curso del
+    # deber sea del período ACTIVO de la institución — mismo criterio que
+    # estudiante_en_curso_actividad() en utils.py para ActividadCalificable.
+    periodo_activo = PeriodoAcademico.objects.filter(
+        activo=True, institucion=estudiante_actual.institucion
+    ).first()
+    if (
+        estudiante_actual.grado_actual != deber.curso.grado
+        or not periodo_activo
+        or deber.curso.periodo_academico_id != periodo_activo.pk
+    ):
         messages.error(request, _("No tienes permiso para realizar una entrega para este deber."))
         return redirect('gestion_academica:dashboard_estudiante')
 
@@ -4609,6 +4621,28 @@ class CrearJustificacionInasistenciaView(LoginRequiredMixin, CreateView):
         estudiante = self.request.user.estudiante
         form.instance.estudiante = estudiante
         form.instance.institucion = estudiante.institucion
+
+        # Sin esto, un estudiante al que ya le rechazaron (o aprobaron) la
+        # justificación de un rango de fechas puede reenviar exactamente el
+        # mismo rango cuantas veces quiera, generando una cola infinita de
+        # "pendientes" duplicadas para un hecho que coordinación ya resolvió.
+        ya_resuelta = JustificacionInasistencia.objects.filter(
+            estudiante=estudiante,
+            estado_revision__in=[
+                JustificacionInasistencia.EstadoRevision.APROBADA,
+                JustificacionInasistencia.EstadoRevision.RECHAZADA,
+            ],
+            fecha_inicio__lte=form.instance.fecha_fin,
+            fecha_fin__gte=form.instance.fecha_inicio,
+        ).exists()
+        if ya_resuelta:
+            form.add_error(
+                None,
+                _("Ya existe una justificación revisada para alguna de estas fechas. "
+                  "Si no estás de acuerdo con la decisión, contacta directamente a coordinación."),
+            )
+            return self.form_invalid(form)
+
         messages.success(
             self.request,
             _("Tu justificación fue enviada. Quedará pendiente hasta que un docente o coordinación la revise.")
@@ -5561,11 +5595,31 @@ def resolver_actividad_page(request, actividad_pk):
                 % {'n': actividad.numero_intentos_permitidos},
             )
             return redirect('gestion_academica:dashboard_estudiante')
-        intento = IntentoActividad.objects.create(
-            estudiante=estudiante,
-            actividad=actividad,
-            institucion=institucion,
-        )
+        try:
+            with transaction.atomic():
+                intento = IntentoActividad.objects.create(
+                    estudiante=estudiante,
+                    actividad=actividad,
+                    institucion=institucion,
+                )
+        except IntegrityError:
+            # Dos peticiones concurrentes (doble clic, doble pestaña) pueden
+            # pasar el count() de arriba antes de que la primera confirme su
+            # create() — choca con la constraint real ga_intentoactividad_uniq_en_progreso.
+            # En vez de un 500, recuperamos el intento "en_progreso" que sí
+            # se creó y seguimos con ese.
+            intento = IntentoActividad.objects.filter(
+                estudiante=estudiante,
+                actividad=actividad,
+                estado='en_progreso',
+                institucion=institucion,
+            ).first()
+            if not intento:
+                messages.error(
+                    request,
+                    _("No se pudo iniciar el intento. Vuelve a intentarlo."),
+                )
+                return redirect('gestion_academica:dashboard_estudiante')
 
     tiempo_restante_segundos = None
     if actividad.duracion_minutos:
@@ -12148,6 +12202,7 @@ def detalle_calificaciones_materia_api_view(request, materia_pk):
 
 
 @api_view(['GET'])
+@permission_classes([IsAuthenticated, EstaAlDiaPermission])
 def mis_asignaturas_api_view(request):
     """ API para la PANTALLA DE DETALLE de las asignaturas del estudiante. """
     user = request.user
@@ -14916,6 +14971,7 @@ class CoordinadorDescriptorDeleteView(LoginRequiredMixin, PermissionRequiredMixi
 
 
 @login_required
+@requiere_pagos_al_dia
 def boletin_descriptivo_preescolar_pdf(request, estudiante_pk, periodo_pk):
     """
     Genera un boletín en PDF CUALITATIVO para un estudiante de Preescolar.
