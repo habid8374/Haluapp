@@ -167,6 +167,44 @@ class FactusClient:
             return [], raw
         raise FactusError("Ninguna versión de la API de Factus está disponible para esta cuenta.")
 
+    def listar_municipios(self) -> list[dict]:
+        """Catálogo de municipios de Factus (``GET /v2/municipalities``).
+
+        Se cachea 24h por ambiente (SANDBOX/PRODUCCION) — es un catálogo de
+        referencia que no cambia en el día a día. Usado para resolver el
+        ``municipality_id``/``municipality_code`` real de cada institución en
+        vez de asumir Bogotá por defecto (ver ``payload._municipio_id``).
+        """
+        key = f"factus_municipios_catalogo:{self.config.ambiente}"
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+
+        url = f"{self.base_url}/v2/municipalities"
+        try:
+            resp = requests.get(url, headers=self._headers(), timeout=HTTP_TIMEOUT)
+        except requests.RequestException as exc:
+            raise FactusError(f"No se pudo conectar con Factus: {exc}") from exc
+        if resp.status_code in (401,):
+            self.obtener_token(forzar=True)
+            try:
+                resp = requests.get(url, headers=self._headers(), timeout=HTTP_TIMEOUT)
+            except requests.RequestException as exc:
+                raise FactusError(f"No se pudo conectar con Factus: {exc}") from exc
+
+        body = _safe_json(resp)
+        if resp.status_code != 200:
+            raise FactusError(
+                f"Factus no devolvió municipios ({resp.status_code}): {body.get('message') or resp.text[:200]}"
+            )
+        inner = body.get("data", body) if isinstance(body, dict) else body
+        if isinstance(inner, dict):
+            inner = inner.get("data", [])
+        if not isinstance(inner, list):
+            inner = []
+        cache.set(key, inner, 60 * 60 * 24)
+        return inner
+
     def crear_factura(self, payload: dict) -> dict:
         """Crea y valida la factura ante la DIAN. Lanza FactusError si falla."""
         return self._post_documento(ENDPOINT_FACTURA, payload, "factura")
