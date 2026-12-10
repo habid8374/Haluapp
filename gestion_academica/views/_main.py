@@ -7215,6 +7215,15 @@ def generar_reporte_nota_minima(request, curso_pk):
     curso = get_object_or_404(
         get_filtered_queryset(Curso, request.user, Curso.objects.select_related('grado', 'institucion')), pk=curso_pk
     )
+    # get_filtered_queryset solo filtra por institución — sin esto, cualquier
+    # usuario autenticado de la institución (otro docente, un estudiante, un
+    # familiar) podía ver las notas/riesgo de un curso ajeno cambiando el
+    # curso_pk en la URL. Mismo criterio que listar_estudiantes_para_calificar.
+    if not request.user.is_superuser and not (
+        hasattr(request.user, 'docente') and curso.docentes_asignados.filter(pk=request.user.docente.pk).exists()
+    ):
+        messages.error(request, _("No tienes permiso para ver el reporte de este curso."))
+        return redirect('gestion_academica:dashboard_docente')
     estudiantes = Estudiante.objects.filter(
         grado_actual=curso.grado
     )
@@ -10789,14 +10798,19 @@ def exportar_ficha_orientacion_pdf(request, estudiante_pk):
 def exportar_acta_cita_orientacion_pdf(request, pk):
     """Acta de atención de una cita de orientación, con firmas de las partes."""
     user = request.user
-    cita = get_object_or_404(
-        CitaOrientacion.objects.select_related(
-            'orientador', 'familiar__usuario', 'estudiante__usuario',
-            'estudiante__grado_actual', 'institucion',
-        ),
-        pk=pk,
+    # Sin institucion= aquí, cualquier rector (rol validado solo por nombre,
+    # sin comparar instituciones) podía descargar el acta de orientación
+    # de un estudiante de OTRO colegio iterando pk — mismo patrón de IDOR ya
+    # corregido antes en exportar_observador_pdf, pero sobre datos de salud
+    # mental/psicosociales de un menor.
+    cita_qs = CitaOrientacion.objects.select_related(
+        'orientador', 'familiar__usuario', 'estudiante__usuario',
+        'estudiante__grado_actual', 'institucion',
     )
-    # Acceso: el orientador dueño, rectoría, o superusuario.
+    if not user.is_superuser:
+        cita_qs = cita_qs.filter(institucion_id=getattr(user, 'institucion_asociada_id', None))
+    cita = get_object_or_404(cita_qs, pk=pk)
+    # Acceso: el orientador dueño, rectoría de LA MISMA institución, o superusuario.
     if not (user.is_superuser or cita.orientador_id == user.pk or (getattr(user, 'rol', '') or '') == 'rector'):
         messages.error(request, _("Acceso denegado a esta acta."))
         return redirect('gestion_academica:inicio_academico')
@@ -11368,9 +11382,13 @@ def mis_cursos_api_view(request):
                 periodo_academico=periodo_activo
             )
         elif user.rol == 'coordinador':
-            # Si es coordinador, busca TODOS los cursos del periodo
+            # Si es coordinador, busca TODOS los cursos del periodo.
+            # institucion= explícito por defensa en profundidad (consistente
+            # con el resto del archivo): hoy es redundante porque periodo_activo
+            # ya está scoped, pero si esa invariante llegara a romperse (bug,
+            # admin, migración) esta API seguiría sin devolver cursos ajenos.
             cursos_a_devolver = Curso.objects.filter(
-                periodo_academico=periodo_activo
+                periodo_academico=periodo_activo, institucion=institucion
             )
         else:
             # Si es otro rol (estudiante, etc.), se le niega el acceso

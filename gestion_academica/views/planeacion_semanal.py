@@ -13,6 +13,7 @@ from datetime import date, timedelta
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, permission_required
+from django.db import transaction
 from django.db.models import Count, Prefetch
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -793,6 +794,14 @@ def item_plan_crear_deber(request, item_pk):
         messages.info(request, _('Este ítem ya tiene un deber creado.'))
         return redirect('gestion_academica:plan_semanal_detalle', pk=item.plan_id)
 
+    # Sin esto, un ítem de un plan en BORRADOR (nunca enviado) o ENVIADO
+    # (pendiente de revisión) podía convertirse en un Deber real y visible
+    # de inmediato para los estudiantes — la revisión del coordinador quedaba
+    # como un paso cosmético. Mismo candado que ya exige item_plan_edit/delete.
+    if item.plan.estado not in (PlanSemanal.Estado.BORRADOR, PlanSemanal.Estado.CON_OBSERVACIONES):
+        messages.error(request, _('No puedes convertir ítems de un plan ya enviado.'))
+        return redirect('gestion_academica:plan_semanal_detalle', pk=item.plan_id)
+
     if request.method == 'POST':
         titulo       = request.POST.get('titulo', item.titulo).strip()
         descripcion  = request.POST.get('descripcion', item.descripcion or '').strip()
@@ -805,16 +814,25 @@ def item_plan_crear_deber(request, item_pk):
                 'item': item,
             })
 
-        deber = Deber.objects.create(
-            curso=item.plan.curso,
-            titulo=titulo,
-            descripcion=descripcion or None,
-            fecha_asignacion=item.fecha,
-            fecha_entrega=date.fromisoformat(fecha_entrega),
-            institucion=institucion,
-        )
-        item.deber = deber
-        item.save(update_fields=['deber'])
+        # select_for_update + re-chequeo de item.deber dentro de la transacción:
+        # dos POST concurrentes (doble clic) pasaban ambos el "if item.deber:"
+        # de arriba y creaban dos Deber reales duplicados, solo el último
+        # item.save() se quedaba con el enlace.
+        with transaction.atomic():
+            item_locked = ItemPlanSemanal.objects.select_for_update().get(pk=item.pk)
+            if item_locked.deber_id:
+                messages.info(request, _('Este ítem ya tiene un deber creado.'))
+                return redirect('gestion_academica:plan_semanal_detalle', pk=item.plan_id)
+            deber = Deber.objects.create(
+                curso=item.plan.curso,
+                titulo=titulo,
+                descripcion=descripcion or None,
+                fecha_asignacion=item.fecha,
+                fecha_entrega=date.fromisoformat(fecha_entrega),
+                institucion=institucion,
+            )
+            item_locked.deber = deber
+            item_locked.save(update_fields=['deber'])
         messages.success(request, _('Deber "%(titulo)s" creado y vinculado al plan.') % {'titulo': deber.titulo})
         return redirect('gestion_academica:plan_semanal_detalle', pk=item.plan_id)
 
@@ -840,6 +858,12 @@ def item_plan_crear_actividad(request, item_pk):
         messages.info(request, _('Este ítem ya tiene una actividad evaluativa creada.'))
         return redirect('gestion_academica:plan_semanal_detalle', pk=item.plan_id)
 
+    # Mismo candado que item_plan_crear_deber: no convertir ítems de un plan
+    # que aún no está aprobado (BORRADOR/ENVIADO) en una actividad real.
+    if item.plan.estado not in (PlanSemanal.Estado.BORRADOR, PlanSemanal.Estado.CON_OBSERVACIONES):
+        messages.error(request, _('No puedes convertir ítems de un plan ya enviado.'))
+        return redirect('gestion_academica:plan_semanal_detalle', pk=item.plan_id)
+
     tipos = TipoActividad.objects.filter(institucion=institucion)
 
     if request.method == 'POST':
@@ -850,17 +874,25 @@ def item_plan_crear_actividad(request, item_pk):
 
         tipo = get_object_or_404(TipoActividad, pk=tipo_id, institucion=institucion)
 
-        actividad = ActividadCalificable.objects.create(
-            curso=item.plan.curso,
-            tipo_actividad=tipo,
-            titulo=titulo,
-            descripcion=descripcion or None,
-            institucion=institucion,
-            fecha_publicacion=item.fecha,
-            fecha_entrega_limite=date.fromisoformat(fecha_entrega_s) if fecha_entrega_s else None,
-        )
-        item.actividad = actividad
-        item.save(update_fields=['actividad'])
+        # select_for_update + re-chequeo de item.actividad dentro de la
+        # transacción: evita que un doble clic cree dos actividades reales
+        # duplicadas (ver mismo fix en item_plan_crear_deber).
+        with transaction.atomic():
+            item_locked = ItemPlanSemanal.objects.select_for_update().get(pk=item.pk)
+            if item_locked.actividad_id:
+                messages.info(request, _('Este ítem ya tiene una actividad evaluativa creada.'))
+                return redirect('gestion_academica:plan_semanal_detalle', pk=item.plan_id)
+            actividad = ActividadCalificable.objects.create(
+                curso=item.plan.curso,
+                tipo_actividad=tipo,
+                titulo=titulo,
+                descripcion=descripcion or None,
+                institucion=institucion,
+                fecha_publicacion=item.fecha,
+                fecha_entrega_limite=date.fromisoformat(fecha_entrega_s) if fecha_entrega_s else None,
+            )
+            item_locked.actividad = actividad
+            item_locked.save(update_fields=['actividad'])
         messages.success(request, _('Actividad "%(titulo)s" creada y vinculada al plan.') % {'titulo': actividad.titulo})
         return redirect('gestion_academica:plan_semanal_detalle', pk=item.plan_id)
 
@@ -884,19 +916,24 @@ def plan_semanal_enviar(request, pk):
     institucion = _get_institucion(request)
     plan = get_object_or_404(PlanSemanal, pk=pk, docente=docente, institucion=institucion)
 
-    if plan.estado not in (PlanSemanal.Estado.BORRADOR, PlanSemanal.Estado.CON_OBSERVACIONES):
-        messages.warning(request, _('El plan ya fue enviado anteriormente.'))
-        return redirect('gestion_academica:plan_semanal_detalle', pk=pk)
-
     if not plan.items.exists():
         messages.error(request, _('El plan no tiene ítems. Agrega al menos una clase antes de enviar.'))
         return redirect('gestion_academica:plan_semanal_detalle', pk=pk)
 
-    es_reenvio = plan.estado == PlanSemanal.Estado.CON_OBSERVACIONES
-    plan.estado = PlanSemanal.Estado.ENVIADO
-    plan.fecha_envio = timezone.now()
-    plan.observaciones_coordinador = None
-    plan.save(update_fields=['estado', 'fecha_envio', 'observaciones_coordinador'])
+    # select_for_update + re-chequeo de estado dentro de la transacción: sin
+    # esto, un doble clic en "Enviar" podía notificar dos veces (BD +
+    # WebSocket) a todos los coordinadores para el mismo envío.
+    with transaction.atomic():
+        plan = PlanSemanal.objects.select_for_update().get(pk=plan.pk)
+        if plan.estado not in (PlanSemanal.Estado.BORRADOR, PlanSemanal.Estado.CON_OBSERVACIONES):
+            messages.warning(request, _('El plan ya fue enviado anteriormente.'))
+            return redirect('gestion_academica:plan_semanal_detalle', pk=pk)
+
+        es_reenvio = plan.estado == PlanSemanal.Estado.CON_OBSERVACIONES
+        plan.estado = PlanSemanal.Estado.ENVIADO
+        plan.fecha_envio = timezone.now()
+        plan.observaciones_coordinador = None
+        plan.save(update_fields=['estado', 'fecha_envio', 'observaciones_coordinador'])
 
     # Notificar a coordinadores: BD + WebSocket en tiempo real
     from django.contrib.auth import get_user_model
@@ -1039,6 +1076,15 @@ def revisar_plan_semanal(request, pk):
     if request.method == 'POST':
         accion = request.POST.get('accion')  # 'aprobar' | 'observar'
         observaciones = request.POST.get('observaciones', '').strip()
+
+        # El GET solo oculta los botones cuando plan.estado != ENVIADO
+        # (puede_revisar, abajo); sin este chequeo server-side, un enlace
+        # reutilizado permitía aprobar un plan en BORRADOR (nunca enviado)
+        # o re-aprobar/re-observar uno ya resuelto, pisando revisado_por/
+        # fecha_revision y renotificando al docente de forma inconsistente.
+        if plan.estado != PlanSemanal.Estado.ENVIADO:
+            messages.error(request, 'Este plan ya no está pendiente de revisión.')
+            return redirect('gestion_academica:revisar_plan_semanal', pk=pk)
 
         if accion == 'aprobar':
             plan.estado = PlanSemanal.Estado.APROBADO
