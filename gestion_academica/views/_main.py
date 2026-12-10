@@ -7215,6 +7215,15 @@ def generar_reporte_nota_minima(request, curso_pk):
     curso = get_object_or_404(
         get_filtered_queryset(Curso, request.user, Curso.objects.select_related('grado', 'institucion')), pk=curso_pk
     )
+    # get_filtered_queryset solo filtra por institución — sin esto, cualquier
+    # usuario autenticado de la institución (otro docente, un estudiante, un
+    # familiar) podía ver las notas/riesgo de un curso ajeno cambiando el
+    # curso_pk en la URL. Mismo criterio que listar_estudiantes_para_calificar.
+    if not request.user.is_superuser and not (
+        hasattr(request.user, 'docente') and curso.docentes_asignados.filter(pk=request.user.docente.pk).exists()
+    ):
+        messages.error(request, _("No tienes permiso para ver el reporte de este curso."))
+        return redirect('gestion_academica:dashboard_docente')
     estudiantes = Estudiante.objects.filter(
         grado_actual=curso.grado
     )
@@ -11373,9 +11382,13 @@ def mis_cursos_api_view(request):
                 periodo_academico=periodo_activo
             )
         elif user.rol == 'coordinador':
-            # Si es coordinador, busca TODOS los cursos del periodo
+            # Si es coordinador, busca TODOS los cursos del periodo.
+            # institucion= explícito por defensa en profundidad (consistente
+            # con el resto del archivo): hoy es redundante porque periodo_activo
+            # ya está scoped, pero si esa invariante llegara a romperse (bug,
+            # admin, migración) esta API seguiría sin devolver cursos ajenos.
             cursos_a_devolver = Curso.objects.filter(
-                periodo_academico=periodo_activo
+                periodo_academico=periodo_activo, institucion=institucion
             )
         else:
             # Si es otro rol (estudiante, etc.), se le niega el acceso
