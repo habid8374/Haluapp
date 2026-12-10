@@ -10789,14 +10789,19 @@ def exportar_ficha_orientacion_pdf(request, estudiante_pk):
 def exportar_acta_cita_orientacion_pdf(request, pk):
     """Acta de atención de una cita de orientación, con firmas de las partes."""
     user = request.user
-    cita = get_object_or_404(
-        CitaOrientacion.objects.select_related(
-            'orientador', 'familiar__usuario', 'estudiante__usuario',
-            'estudiante__grado_actual', 'institucion',
-        ),
-        pk=pk,
+    # Sin institucion= aquí, cualquier rector (rol validado solo por nombre,
+    # sin comparar instituciones) podía descargar el acta de orientación
+    # de un estudiante de OTRO colegio iterando pk — mismo patrón de IDOR ya
+    # corregido antes en exportar_observador_pdf, pero sobre datos de salud
+    # mental/psicosociales de un menor.
+    cita_qs = CitaOrientacion.objects.select_related(
+        'orientador', 'familiar__usuario', 'estudiante__usuario',
+        'estudiante__grado_actual', 'institucion',
     )
-    # Acceso: el orientador dueño, rectoría, o superusuario.
+    if not user.is_superuser:
+        cita_qs = cita_qs.filter(institucion_id=getattr(user, 'institucion_asociada_id', None))
+    cita = get_object_or_404(cita_qs, pk=pk)
+    # Acceso: el orientador dueño, rectoría de LA MISMA institución, o superusuario.
     if not (user.is_superuser or cita.orientador_id == user.pk or (getattr(user, 'rol', '') or '') == 'rector'):
         messages.error(request, _("Acceso denegado a esta acta."))
         return redirect('gestion_academica:inicio_academico')
