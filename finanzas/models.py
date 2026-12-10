@@ -572,13 +572,25 @@ class CuentaPorCobrarEstudiante(models.Model):
                    "envío automático y el botón manual coinciden.",
     )
     aspirante = models.ForeignKey(
-        'admisiones.Aspirante', 
-        on_delete=models.CASCADE, 
+        'admisiones.Aspirante',
+        on_delete=models.CASCADE,
         related_name='cuentas_por_cobrar_aspirante', # Apodo único
         null=True, blank=True
     )
-    
-    
+    cuenta_origen_mora = models.ForeignKey(
+        'self',
+        on_delete=models.CASCADE,
+        null=True, blank=True,
+        related_name='cargos_mora_generados',
+        verbose_name="Cuenta sobre la que se generó esta mora",
+        help_text="Si esta cuenta ES un cargo de mora, aquí se guarda la cuenta "
+                   "original vencida que lo generó. Cada cuenta original tiene como "
+                   "máximo UNA cuenta de mora asociada, que se recalcula completa en "
+                   "cada corrida (nunca se suma a la anterior, para no duplicar el "
+                   "interés mes a mes).",
+    )
+
+
     objects = CuentaPorCobrarEstudianteManager()
 
     @property
@@ -650,12 +662,27 @@ class CuentaPorCobrarEstudiante(models.Model):
         return f"Cuenta ID: {self.pk} por {self.concepto_pago.nombre_concepto} - Saldo: ${self.saldo_pendiente:.2f}"
 
     class Meta:
-        # El Meta no cambia, está bien
-        unique_together = [['estudiante', 'concepto_pago', 'año', 'mes']]
         verbose_name = "Cuenta por Cobrar a Estudiante"
         verbose_name_plural = "Cuentas por Cobrar a Estudiantes"
         ordering = ['-fecha_vencimiento_especifica']
         permissions = [("ver_cuentas_por_cobrar", "Puede ver el listado de cuentas por cobrar")]
+        constraints = [
+            # La unicidad original (estudiante+concepto+año+mes) solo aplica a
+            # cuentas "normales"; una cuenta de MORA (cuenta_origen_mora no nulo)
+            # queda fuera de esta regla y usa la suya propia (una sola cuenta de
+            # mora por cuenta original), porque dos cuentas distintas del mismo
+            # estudiante pueden generar mora en el mismo mes calendario.
+            models.UniqueConstraint(
+                fields=['estudiante', 'concepto_pago', 'año', 'mes'],
+                condition=models.Q(cuenta_origen_mora__isnull=True),
+                name='unique_estudiante_concepto_anio_mes_sin_mora',
+            ),
+            models.UniqueConstraint(
+                fields=['cuenta_origen_mora'],
+                condition=models.Q(cuenta_origen_mora__isnull=False),
+                name='unique_cuenta_origen_mora',
+            ),
+        ]
 
         
 
