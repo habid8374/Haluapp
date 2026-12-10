@@ -587,6 +587,11 @@ DATA_UPLOAD_MAX_NUMBER_FIELDS = 10000             # suficiente para asignar todo
 # ── A05: Rate limiting ────────────────────────────────────────────────────────
 RATELIMIT_USE_CACHE = 'default'
 RATELIMIT_FAIL_OPEN = False  # Si el cache falla, bloquea (más seguro que dejar pasar)
+# El check de django_ratelimit exige caché compartida (Redis), pero en
+# desarrollo/pruebas (DEBUG o USE_SQLITE) se usa LocMemCache a propósito —
+# ver bloque CACHÉ más abajo. En producción el check nunca se dispara porque
+# ahí sí hay Redis, así que silenciarlo no oculta ningún riesgo real.
+SILENCED_SYSTEM_CHECKS = ['django_ratelimit.E003']
 
 # ── A05: Headers de seguridad — algunos aplican siempre, otros solo en producción
 X_FRAME_OPTIONS             = 'DENY'
