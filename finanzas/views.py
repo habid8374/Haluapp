@@ -3742,6 +3742,7 @@ def reporte_mora(request):
         estado__in=['VENCIDO', 'PENDIENTE', 'PAGADO_PARCIAL'],
         fecha_vencimiento_especifica__lt=hoy,
         concepto_pago__permite_mora=True,
+        cuenta_origen_mora__isnull=True,  # nunca mostrar/calcular mora sobre una mora
     ).exclude(estado='CASTIGADA')
 
     if not request.user.is_superuser:
@@ -3794,6 +3795,8 @@ def generar_cargos_mora(request):
     comando calcular_moras, pero ejecutado desde la interfaz y limitado a la
     institución del usuario (multi-tenant).
     """
+    from .services import calcular_y_aplicar_moras
+
     institucion = getattr(request.user, 'institucion_asociada', None)
     if not institucion and not request.user.is_superuser:
         messages.error(request, "Tu usuario no tiene institución asociada.")
@@ -3801,78 +3804,35 @@ def generar_cargos_mora(request):
 
     hoy = date.today()
 
-    cuentas_vencidas = CuentaPorCobrarEstudiante.objects.filter(
-        estado='VENCIDO',
+    # Incluye también PAGADO_PARCIAL: una cuenta con un abono parcial pero
+    # todavía vencida y con saldo también debe seguir generando mora.
+    cuentas_candidatas = CuentaPorCobrarEstudiante.objects.filter(
+        estado__in=['VENCIDO', 'PAGADO_PARCIAL'],
         concepto_pago__permite_mora=True,
         concepto_pago__porcentaje_mora_mensual__isnull=False,
         estudiante__activo=True,
-    ).select_related('institucion', 'concepto_pago', 'estudiante')
+    )
 
     if not request.user.is_superuser:
-        cuentas_vencidas = cuentas_vencidas.filter(institucion=institucion)
-
-    creadas = 0
-    actualizadas = 0
-    instituciones_sin_concepto = set()
+        cuentas_candidatas = cuentas_candidatas.filter(institucion=institucion)
 
     with transaction.atomic():
-        for cuenta_original in cuentas_vencidas:
-            inst = cuenta_original.institucion
-            concepto_mora = ConceptoPago.objects.filter(
-                institucion=inst,
-                nombre_concepto__iexact="Intereses por Mora",
-            ).first()
+        resultado = calcular_y_aplicar_moras(cuentas_candidatas, hoy=hoy)
 
-            if not concepto_mora:
-                instituciones_sin_concepto.add(inst.nombre)
-                continue
-
-            saldo_pendiente = cuenta_original.saldo_pendiente
-            if saldo_pendiente <= 0:
-                continue
-
-            tasa_mensual = cuenta_original.concepto_pago.porcentaje_mora_mensual
-            tasa_diaria = tasa_mensual / Decimal('30.0')
-            dias_vencido = (hoy - cuenta_original.fecha_vencimiento_especifica).days
-            if dias_vencido <= 0:
-                continue
-
-            monto_mora = (saldo_pendiente * (tasa_diaria / Decimal('100.0')) * Decimal(dias_vencido)).quantize(Decimal('0.01'))
-
-            cuenta_de_mora, created = CuentaPorCobrarEstudiante.objects.get_or_create(
-                estudiante=cuenta_original.estudiante,
-                concepto_pago=concepto_mora,
-                año=hoy.year,
-                mes=hoy.month,
-                defaults={
-                    'monto_asignado': monto_mora,
-                    'fecha_vencimiento_especifica': hoy,
-                    'institucion': inst,
-                    'observaciones_internas': f"Mora generada sobre saldo de la cuenta #{cuenta_original.pk}",
-                },
-            )
-
-            if created:
-                creadas += 1
-            else:
-                cuenta_de_mora.monto_asignado = monto_mora
-                cuenta_de_mora.save()
-                actualizadas += 1
-
-    if instituciones_sin_concepto:
+    if resultado.instituciones_sin_concepto:
         messages.warning(
             request,
             "Para cobrar la mora primero debes crear un concepto de pago llamado "
             "exactamente «Intereses por Mora». Ve a Configuración › Conceptos de Pago y créalo."
         )
 
-    if creadas or actualizadas:
+    if resultado.creadas or resultado.actualizadas:
         messages.success(
             request,
-            f"Cargos de mora aplicados: {creadas} nuevos y {actualizadas} actualizados. "
+            f"Cargos de mora aplicados: {resultado.creadas} nuevos y {resultado.actualizadas} actualizados. "
             "Ya aparecen en la cartera de cada estudiante."
         )
-    elif not instituciones_sin_concepto:
+    elif not resultado.instituciones_sin_concepto:
         messages.info(request, "No había cuentas vencidas con mora pendiente por generar.")
 
     return redirect('finanzas:reporte_mora')

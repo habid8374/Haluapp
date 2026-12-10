@@ -29,6 +29,7 @@ Uso:
 from __future__ import annotations
 
 import datetime as dt
+import re
 from decimal import Decimal
 
 from django.core.management.base import BaseCommand, CommandError
@@ -140,7 +141,22 @@ class Command(BaseCommand):
                 external_ref = str(pago.get("external_reference") or "")
                 monto = pago.get("transaction_amount")
 
-                if not payment_id or not external_ref or not external_ref.isdigit():
+                # Dos formatos posibles de external_reference, según qué módulo
+                # inició el pago:
+                #   - admisiones: solo el pk de la cuenta ("123").
+                #   - finanzas (pensiones, matrícula, etc.): "CUENTA-<pk>-<institucion_id>".
+                # Antes este comando solo entendía el primero, así que NINGÚN
+                # pago de pensión/matrícula podía reconciliarse jamás — siempre
+                # se contaba como huérfano.
+                cuenta_id = None
+                if external_ref.isdigit():
+                    cuenta_id = int(external_ref)
+                else:
+                    m = re.fullmatch(r"CUENTA-(\d+)-(\d+)", external_ref)
+                    if m and int(m.group(2)) == inst.pk:
+                        cuenta_id = int(m.group(1))
+
+                if not payment_id or cuenta_id is None:
                     huerfanos += 1
                     self.stdout.write(
                         f"  ? Pago {payment_id or '?'}: external_reference inválida ('{external_ref}')."
@@ -158,7 +174,7 @@ class Command(BaseCommand):
                 cuenta = (
                     CuentaPorCobrarEstudiante.objects
                     .select_related("estudiante", "concepto_pago")
-                    .filter(pk=int(external_ref), institucion=inst)
+                    .filter(pk=cuenta_id, institucion=inst)
                     .first()
                 )
                 if not cuenta:

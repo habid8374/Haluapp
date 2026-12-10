@@ -331,3 +331,110 @@ def _contabilizar(resultado: ResultadoSincronizacionConceptos, accion: str) -> N
         resultado.actualizados += 1
     else:
         resultado.sin_cambios += 1
+
+
+@dataclass
+class ResultadoCalculoMoras:
+    creadas: int = 0
+    actualizadas: int = 0
+    sin_cambio: int = 0
+    instituciones_sin_concepto: set = field(default_factory=set)
+
+    def resumen(self) -> str:
+        return (
+            f"Moras: {self.creadas} creadas, {self.actualizadas} actualizadas, "
+            f"{self.sin_cambio} sin cambio."
+        )
+
+
+def calcular_y_aplicar_moras(cuentas_vencidas_qs, hoy: Optional[date] = None) -> ResultadoCalculoMoras:
+    """Calcula y aplica los cargos de 'Intereses por Mora' sobre las cuentas
+    vencidas de ``cuentas_vencidas_qs`` (ya filtradas por quien llama: todas
+    las instituciones para el comando, o solo la del usuario para la vista).
+
+    Usado por el comando ``calcular_moras`` y por la vista
+    ``generar_cargos_mora`` — ÚNICA implementación para que ambos puntos de
+    entrada se comporten exactamente igual.
+
+    Diseño (corrige el doble conteo que tenía la versión anterior):
+
+    - El interés se recalcula COMPLETO (interés simple: saldo × tasa diaria ×
+      días de mora desde el vencimiento original) en cada corrida, y ese
+      total SIEMPRE REEMPLAZA el monto anterior — nunca se le suma. Así, sea
+      que la tarea corra una vez al día o una vez al mes, el monto de mora
+      refleja los días reales de atraso, sin acumularse mes a mes.
+    - Cada cuenta vencida tiene como mucho UNA cuenta de mora asociada,
+      enlazada con el campo ``cuenta_origen_mora`` (no por año/mes, que podía
+      hacer que dos cuentas vencidas distintas del mismo estudiante
+      terminaran compartiendo —y pisándose— la misma fila de mora).
+    - Una cuenta de mora nunca genera mora sobre sí misma (se excluye
+      explícitamente del queryset de candidatas).
+    - Si la cuenta de mora ya tiene pagos registrados, el monto nunca baja
+      por debajo de lo ya pagado (evitaría un saldo negativo).
+    """
+    if hoy is None:
+        hoy = timezone.now().date()
+
+    from finanzas.models import CuentaPorCobrarEstudiante, ConceptoPago
+
+    resultado = ResultadoCalculoMoras()
+    # Nunca generar mora sobre una cuenta que es, ella misma, un cargo de mora.
+    candidatas = cuentas_vencidas_qs.filter(
+        cuenta_origen_mora__isnull=True,
+    ).select_related('institucion', 'concepto_pago', 'estudiante')
+
+    for cuenta_original in candidatas:
+        saldo_pendiente = cuenta_original.saldo_pendiente
+        if saldo_pendiente <= 0:
+            continue
+
+        tasa_mensual = cuenta_original.concepto_pago.porcentaje_mora_mensual
+        if not tasa_mensual:
+            continue
+
+        dias_vencido = (hoy - cuenta_original.fecha_vencimiento_especifica).days
+        if dias_vencido <= 0:
+            continue
+
+        institucion = cuenta_original.institucion
+        concepto_mora = ConceptoPago.objects.filter(
+            institucion=institucion,
+            nombre_concepto__iexact="Intereses por Mora",
+        ).first()
+        if not concepto_mora:
+            resultado.instituciones_sin_concepto.add(institucion.nombre)
+            continue
+
+        tasa_diaria = tasa_mensual / Decimal('30.0')
+        monto_mora_total = (
+            saldo_pendiente * (tasa_diaria / Decimal('100.0')) * Decimal(dias_vencido)
+        ).quantize(Decimal('0.01'))
+
+        cuenta_de_mora, created = CuentaPorCobrarEstudiante.objects.get_or_create(
+            cuenta_origen_mora=cuenta_original,
+            defaults={
+                'estudiante': cuenta_original.estudiante,
+                'concepto_pago': concepto_mora,
+                'monto_asignado': monto_mora_total,
+                'fecha_vencimiento_especifica': hoy,
+                'institucion': institucion,
+                'año': hoy.year,
+                'mes': hoy.month,
+                'observaciones_internas': f"Mora generada sobre saldo de la cuenta #{cuenta_original.pk}",
+            },
+        )
+
+        if created:
+            resultado.creadas += 1
+            continue
+
+        # Nunca bajar el monto por debajo de lo ya pagado de esa mora.
+        nuevo_monto = max(monto_mora_total, cuenta_de_mora.monto_pagado_actual)
+        if nuevo_monto != cuenta_de_mora.monto_asignado:
+            cuenta_de_mora.monto_asignado = nuevo_monto
+            cuenta_de_mora.save(update_fields=['monto_asignado'])
+            resultado.actualizadas += 1
+        else:
+            resultado.sin_cambio += 1
+
+    return resultado
