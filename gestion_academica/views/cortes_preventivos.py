@@ -19,7 +19,7 @@ from django.views.decorators.http import require_POST
 from ..models import (
     CortePreventivo, ConfiguracionCortePreventivo, ResultadoCorteEstudiante,
     DetalleMateriaCortePrev, Grado, PeriodoAcademico, Notificacion,
-    Estudiante, Curso,
+    Estudiante, Curso, DirectorCurso,
 )
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -31,10 +31,31 @@ def _get_institucion(request):
 
 
 def _puede_gestionar_cortes(user):
-    """Coordinador, admin institución o superusuario pueden gestionar cortes."""
+    """Coordinador, administrador, rector o superusuario pueden gestionar cortes."""
     return user.is_superuser or getattr(user, 'rol', '') in (
-        'coordinador', 'administrador',
+        'coordinador', 'administrador', 'rector',
     )
+
+
+def _es_director_del_corte(user, corte):
+    """¿Es el usuario director de curso del grado/periodo de este corte?"""
+    if not hasattr(user, 'docente'):
+        return False
+    return DirectorCurso.objects.filter(
+        docente=user.docente, grado=corte.grado, periodo_academico=corte.periodo_academico,
+    ).exists()
+
+
+def _puede_ver_corte(user, corte):
+    """Gestión + director de curso del grado/periodo (solo lectura/observación)."""
+    return _puede_gestionar_cortes(user) or _es_director_del_corte(user, corte)
+
+
+def _puede_escribir_observacion_materia(user, curso):
+    """Gestión + docente asignado a esa materia/curso."""
+    if _puede_gestionar_cortes(user):
+        return True
+    return hasattr(user, 'docente') and curso.docentes_asignados.filter(pk=user.docente.pk).exists()
 
 
 def _color_riesgo(nivel):
@@ -195,6 +216,9 @@ def detalle_corte_preventivo(request, pk):
         CortePreventivo, pk=pk,
         institucion=institucion if not request.user.is_superuser else CortePreventivo.objects.get(pk=pk).institucion
     )
+    if not _puede_ver_corte(request.user, corte):
+        messages.error(request, "No tienes permiso para ver este corte preventivo.")
+        return redirect('gestion_academica:lista_cortes_preventivos')
 
     resultados_qs = ResultadoCorteEstudiante.objects.filter(
         corte=corte
@@ -344,6 +368,9 @@ def guardar_observacion_corte(request, pk):
     """Guarda la observación general del coordinador en el corte."""
     institucion = _get_institucion(request)
     corte = get_object_or_404(CortePreventivo, pk=pk, institucion=institucion)
+    if not _puede_gestionar_cortes(request.user):
+        messages.error(request, "No tienes permiso para esta acción.")
+        return redirect('gestion_academica:detalle_corte_preventivo', pk=pk)
     obs = request.POST.get('observacion_general', '').strip()
     corte.observacion_general = obs
     corte.save(update_fields=['observacion_general'])
@@ -357,6 +384,11 @@ def guardar_observacion_estudiante(request, pk, resultado_pk):
     """Guarda la observación del director de curso para un estudiante."""
     institucion = _get_institucion(request)
     corte    = get_object_or_404(CortePreventivo, pk=pk, institucion=institucion)
+    if not _puede_ver_corte(request.user, corte):
+        if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+            return JsonResponse({'ok': False, 'error': 'Permiso denegado.'}, status=403)
+        messages.error(request, "No tienes permiso para esta acción.")
+        return redirect('gestion_academica:detalle_corte_preventivo', pk=pk)
     resultado = get_object_or_404(ResultadoCorteEstudiante, pk=resultado_pk, corte=corte, institucion=institucion)
 
     obs = request.POST.get('observacion', '').strip()
@@ -378,7 +410,15 @@ def guardar_observacion_materia(request, pk, detalle_pk):
     """Guarda la observación del docente en un DetalleMateriaCortePrev."""
     institucion = _get_institucion(request)
     corte   = get_object_or_404(CortePreventivo, pk=pk, institucion=institucion)
-    detalle = get_object_or_404(DetalleMateriaCortePrev, pk=detalle_pk, institucion=institucion)
+    detalle = get_object_or_404(
+        DetalleMateriaCortePrev.objects.select_related('curso'),
+        pk=detalle_pk, institucion=institucion,
+    )
+    if not _puede_escribir_observacion_materia(request.user, detalle.curso):
+        if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+            return JsonResponse({'ok': False, 'error': 'Permiso denegado.'}, status=403)
+        messages.error(request, "No tienes permiso para esta acción.")
+        return redirect('gestion_academica:detalle_corte_preventivo', pk=pk)
 
     obs = request.POST.get('observacion', '').strip()
     detalle.observacion_docente = obs
@@ -658,6 +698,9 @@ def exportar_pdf_estudiante(request, pk, resultado_pk):
 
     institucion = _get_institucion(request)
     corte    = get_object_or_404(CortePreventivo, pk=pk, institucion=institucion)
+    if not _puede_ver_corte(request.user, corte):
+        messages.error(request, "No tienes permiso para ver este corte preventivo.")
+        return redirect('gestion_academica:lista_cortes_preventivos')
     resultado = get_object_or_404(
         ResultadoCorteEstudiante, pk=resultado_pk, corte=corte, institucion=institucion
     )

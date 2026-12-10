@@ -6116,19 +6116,35 @@ def reporte_riesgo_academico_view(request):
 # VISTA DE DETALLE (NUEVA) - Muestra el reporte de un solo estudiante
 @login_required
 def detalle_riesgo_estudiante_view(request, estudiante_pk):
-    # La lógica de seguridad y obtención de datos es similar
+    # Directivos (coordinador/administrador/rector/superuser) consultan por
+    # institución; un docente sin ese rol solo si es director del grupo del
+    # estudiante (como antes).
+    user = request.user
+    _rol = getattr(user, 'rol', '') or ''
+    es_directivo = user.is_superuser or (user.is_staff and _rol in ('administrador', 'coordinador', 'rector'))
+    grado_a_usar = None
     try:
-        docente = request.user.docente
-        periodo_activo = PeriodoAcademico.objects.filter(activo=True, institucion=docente.institucion).first()
-        estudiante = Estudiante.objects.get(pk=estudiante_pk, institucion=docente.institucion)
-        direccion_grupo = DirectorCurso.objects.get(docente=docente, periodo_academico=periodo_activo, grado=estudiante.grado_actual)
-    except (Exception):
+        if es_directivo:
+            institucion = getattr(user, 'institucion_asociada', None)
+            _kw = {} if user.is_superuser else {'institucion': institucion}
+            estudiante = Estudiante.objects.get(pk=estudiante_pk, **_kw)
+            periodo_activo = PeriodoAcademico.objects.filter(activo=True, institucion=estudiante.institucion).first()
+            grado_a_usar = estudiante.grado_actual
+        else:
+            docente = user.docente
+            periodo_activo = PeriodoAcademico.objects.filter(activo=True, institucion=docente.institucion).first()
+            estudiante = Estudiante.objects.get(pk=estudiante_pk, institucion=docente.institucion)
+            direccion_grupo = DirectorCurso.objects.get(docente=docente, periodo_academico=periodo_activo, grado=estudiante.grado_actual)
+            grado_a_usar = direccion_grupo.grado
+        if not periodo_activo or grado_a_usar is None:
+            raise ValueError("Sin periodo activo o grado.")
+    except Exception:
         messages.error(request, _("Acceso denegado o datos no válidos."))
         return redirect('gestion_academica:reporte_riesgo_academico')
 
     cursos_del_grado = list(
         Curso.objects.filter(
-            grado=direccion_grupo.grado, periodo_academico=periodo_activo
+            grado=grado_a_usar, periodo_academico=periodo_activo
         ).select_related('materia', 'institucion')
     )
 
@@ -8035,13 +8051,14 @@ def gestion_descriptores_view(request):
 @login_required
 def reporte_riesgo_global_view(request):
     user = request.user
-    
-    # --- Tu lógica de permisos originales (se mantiene intacta) ---
-    if user.is_staff:
+    institucion = getattr(user, 'institucion_asociada', None)
+
+    # --- Lógica de permisos: is_staff por sí solo NO es frontera de institución (A01) ---
+    if user.is_superuser or (user.is_staff and getattr(user, 'rol', '') in ('administrador', 'coordinador', 'rector')):
         pass # Acceso permitido
     elif hasattr(user, 'docente'):
         docente = user.docente
-        periodo_activo = PeriodoAcademico.objects.filter(activo=True, institucion=user.institucion_asociada).first()
+        periodo_activo = PeriodoAcademico.objects.filter(activo=True, institucion=institucion).first()
         if not periodo_activo or not DirectorCurso.objects.filter(docente=docente, periodo_academico=periodo_activo).exists():
             messages.error(request, _("Acceso denegado. Esta sección es solo para personal directivo o directores de curso."))
             return redirect('gestion_academica:dashboard_docente')
@@ -8049,26 +8066,32 @@ def reporte_riesgo_global_view(request):
         messages.error(request, _("No tienes permiso para acceder a esta sección."))
         return redirect('gestion_academica:inicio_academico')
 
+    if not user.is_superuser and not institucion:
+        messages.error(request, _("No tienes una institución asociada."))
+        return redirect('gestion_academica:inicio_academico')
+
     # --- Obtención de filtros ---
-    periodos = PeriodoAcademico.objects.filter(institucion=user.institucion_asociada).order_by('-año_escolar', 'nombre') if not user.is_superuser else PeriodoAcademico.objects.all().order_by('-año_escolar', 'nombre')
-    grados = Grado.objects.filter(institucion=user.institucion_asociada).order_by('nombre') if not user.is_superuser else Grado.objects.all().order_by('nombre')
-    
+    periodos = PeriodoAcademico.objects.filter(institucion=institucion).order_by('-año_escolar', 'nombre') if not user.is_superuser else PeriodoAcademico.objects.all().order_by('-año_escolar', 'nombre')
+    grados = Grado.objects.filter(institucion=institucion).order_by('nombre') if not user.is_superuser else Grado.objects.all().order_by('nombre')
+
     periodo_seleccionado_id = request.GET.get('periodo')
     grado_seleccionado_id = request.GET.get('grado')
 
     # --- LÓGICA DE CONSULTA CORREGIDA ---
-    # 1. Empezamos con el historial completo como base.
+    # 1. Empezamos con el historial completo, SIEMPRE acotado a la institución del usuario (A01).
     predicciones_qs = PrediccionRiesgoEstudiante.objects.select_related(
-        'estudiante__usuario', 
-        'materia', 
-        'estudiante__grado_actual', 
+        'estudiante__usuario',
+        'materia',
+        'estudiante__grado_actual',
         'analisis__periodo_academico'
     ).order_by('estudiante__usuario__last_name', 'materia__nombre_materia')
+    if not user.is_superuser:
+        predicciones_qs = predicciones_qs.filter(estudiante__institucion=institucion)
 
-    # 2. Aplicamos filtros si existen.
-    if periodo_seleccionado_id:
+    # 2. Aplicamos filtros si existen, validando que el periodo/grado pertenezca a la institución.
+    if periodo_seleccionado_id and periodos.filter(pk=periodo_seleccionado_id).exists():
         predicciones_qs = predicciones_qs.filter(analisis__periodo_academico_id=periodo_seleccionado_id)
-    if grado_seleccionado_id:
+    if grado_seleccionado_id and grados.filter(pk=grado_seleccionado_id).exists():
         predicciones_qs = predicciones_qs.filter(estudiante__grado_actual_id=grado_seleccionado_id)
 
     # --- Contexto para la plantilla ---
@@ -15130,6 +15153,13 @@ def reporte_rendimiento_estudiante(request):
     """
     _inst = getattr(request.user, 'institucion_asociada', None)
     _sup  = request.user.is_superuser
+    _rol = getattr(request.user, 'rol', '') or ''
+    if not (_sup or _rol == 'rector' or (request.user.is_staff and _rol in ('administrador', 'coordinador', 'rector'))):
+        messages.error(request, _("No tienes permiso para ver este reporte."))
+        return redirect('gestion_academica:inicio_academico')
+    if not _sup and not _inst:
+        messages.error(request, _("No tienes una institución asociada."))
+        return redirect('gestion_academica:inicio_academico')
     grados = Grado.objects.all() if _sup else Grado.objects.filter(institucion=_inst)
     periodos = (PeriodoAcademico.objects.all() if _sup else PeriodoAcademico.objects.filter(institucion=_inst)).order_by('-año_escolar', '-fecha_inicio')
     
@@ -15419,12 +15449,19 @@ def reporte_estudiante_dashboard(request):
     """
     _inst = getattr(request.user, 'institucion_asociada', None)
     _sup  = request.user.is_superuser
+    _rol = getattr(request.user, 'rol', '') or ''
+    if not (_sup or _rol == 'rector' or (request.user.is_staff and _rol in ('administrador', 'coordinador', 'rector'))):
+        messages.error(request, _("No tienes permiso para ver este reporte."))
+        return redirect('gestion_academica:inicio_academico')
+    if not _sup and not _inst:
+        messages.error(request, _("No tienes una institución asociada."))
+        return redirect('gestion_academica:inicio_academico')
     grados = Grado.objects.all() if _sup else Grado.objects.filter(institucion=_inst)
     estudiantes_del_grado = Estudiante.objects.none()
-    
+
     grado_id = request.GET.get('grado')
     estudiante_id = request.GET.get('estudiante')
-    
+
     contexto_reporte = {}
     estudiante_seleccionado = None
 
@@ -16370,6 +16407,12 @@ def reporte_incidencias_estudiante(request):
     """
     _inst = getattr(request.user, 'institucion_asociada', None)
     _sup  = request.user.is_superuser
+    if not _es_psicoorientador_o_superior(request.user):
+        messages.error(request, _("No tienes permiso para ver este reporte."))
+        return redirect('gestion_academica:inicio_academico')
+    if not _sup and not _inst:
+        messages.error(request, _("No tienes una institución asociada."))
+        return redirect('gestion_academica:inicio_academico')
     grados = (Grado.objects.all() if _sup else Grado.objects.filter(institucion=_inst)).order_by('orden', 'nombre')
     estudiantes_del_grado = Estudiante.objects.none()
 
@@ -17309,15 +17352,16 @@ class GenerarResumenEstudianteIAView(APIView):
         user = request.user
         tiene_permiso = False
 
-        # Un superusuario o un staff de la misma institución siempre tienen permiso
-        if user.is_superuser or (user.is_staff and user.institucion_asociada == estudiante.institucion):
+        # Superusuario o personal directivo/coordinación de la misma institución
+        _rol = getattr(user, 'rol', '') or ''
+        if user.is_superuser or (user.is_staff and user.institucion_asociada == estudiante.institucion and _rol in ('administrador', 'coordinador', 'rector')):
             tiene_permiso = True
-        
+
         # Un docente tiene permiso si es el director de ese grupo en ese periodo
         elif hasattr(user, 'docente'):
             if DirectorCurso.objects.filter(
-                docente=user.docente, 
-                grado=estudiante.grado_actual, 
+                docente=user.docente,
+                grado=estudiante.grado_actual,
                 periodo_academico=periodo
             ).exists():
                 tiene_permiso = True
@@ -17325,12 +17369,12 @@ class GenerarResumenEstudianteIAView(APIView):
         if not tiene_permiso:
             return Response({'error': 'No tienes permiso para generar un resumen para este estudiante.'}, status=403)
         # --- FIN DE LA CORRECCIÓN DE PERMISOS ---
-            
-        estudiante = get_object_or_404(Estudiante, pk=estudiante_pk, institucion=request.user.institucion_asociada)
-        periodo = get_object_or_404(PeriodoAcademico, pk=periodo_pk, institucion=request.user.institucion_asociada)
-        
+
+        estudiante = get_object_or_404(Estudiante, pk=estudiante_pk, institucion=estudiante.institucion)
+        periodo = get_object_or_404(PeriodoAcademico, pk=periodo_pk, institucion=estudiante.institucion)
+
         # 2. Recopilación de Datos del Estudiante
-        
+
         # a) Rendimiento Académico
         cursos = Curso.objects.filter(grado=estudiante.grado_actual, periodo_academico=periodo).select_related('materia')
         notas_texto = ""
@@ -17545,7 +17589,8 @@ class GenerarCorreoAcudienteIAView(APIView):
         user = request.user
         tiene_permiso = False
 
-        if user.is_superuser or (user.is_staff and user.institucion_asociada == estudiante.institucion):
+        _rol = getattr(user, 'rol', '') or ''
+        if user.is_superuser or (user.is_staff and user.institucion_asociada == estudiante.institucion and _rol in ('administrador', 'coordinador', 'rector')):
             tiene_permiso = True
         elif hasattr(user, 'docente'):
             if DirectorCurso.objects.filter(docente=user.docente, grado=estudiante.grado_actual, periodo_academico=periodo).exists():
