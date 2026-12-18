@@ -109,6 +109,10 @@ def asistente_halu_api(request):
         if not institucion:
             return JsonResponse({'respuesta': "Error: Tu usuario no está asociado a ninguna institución."}, status=403)
 
+        ok, msg = _ia_gate.puede_consumir_en(institucion, _ia_gate.PUNTO_ASISTENTE_HALU_CHAT)
+        if not ok:
+            return JsonResponse({'respuesta': msg}, status=403)
+
         api_key = institucion_google_api_key(institucion)
         if not api_key:
             return JsonResponse(
@@ -1810,7 +1814,10 @@ class GenerarResumenEstudianteIAView(APIView):
                     status=500,
                 )
             try:
-                response = _ia_gate.gemini_generate(estudiante.institucion, 'gemini-2.0-flash', prompt)
+                response = _ia_gate.gemini_generate(
+                    estudiante.institucion, 'gemini-2.0-flash', prompt,
+                    punto=_ia_gate.PUNTO_RESUMEN_BOLETIN_ESTUDIANTE,
+                )
             except _ia_gate.IATopeSuperado as _e:
                 return Response({'status': 'error', 'message': str(_e)}, status=200)
 
@@ -1851,7 +1858,10 @@ def api_sugerir_nombre_idioma(request):
             f"Responde ÚNICAMENTE con el nombre traducido, sin explicaciones ni puntuación extra.\n\n"
             f"Materia en español: {nombre_es}"
         )
-        response = _ia_gate.gemini_generate(institucion, 'gemini-2.0-flash', prompt)
+        response = _ia_gate.gemini_generate(
+            institucion, 'gemini-2.0-flash', prompt,
+            punto=_ia_gate.PUNTO_TRADUCCION_NOMBRES_MATERIA,
+        )
         nombre_sugerido = response.text.strip().strip('"').strip("'")
         return JsonResponse({'nombre_sugerido': nombre_sugerido})
 
@@ -1909,7 +1919,10 @@ def api_sugerir_nombres_idioma_masivo(request):
                 f"Materias:\n{lista}"
             )
             try:
-                response = _ia_gate.gemini_generate(inst, None, prompt)
+                response = _ia_gate.gemini_generate(
+                    inst, None, prompt,
+                    punto=_ia_gate.PUNTO_TRADUCCION_NOMBRES_MATERIA,
+                )
                 texto = (response.text or '').strip()
                 if texto.startswith('```'):
                     texto = texto.split('```')[1]

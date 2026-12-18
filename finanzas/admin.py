@@ -11,6 +11,7 @@ from proyecto_colegio.admin_mixins import (
 from .models import (
     InstitucionEducativa,
     ModuloPlataforma,
+    PuntoConsumoIA,
     TipoConceptoPago,
     ConceptoPago,
     CuentaPorCobrarEstudiante,
@@ -73,8 +74,8 @@ class InstitucionEducativaAdmin(SuperuserOnlyAdminMixin, admin.ModelAdmin):
     list_display = ('nombre', 'nit', 'telefono', 'correo_electronico', 'activa')
     list_filter = ('activa',) # Para poder filtrar por instituciones activas o bloqueadas
     autocomplete_fields = ['simat_municipio_etc']
-    # Selector de doble lista para marcar los módulos del plan cómodamente.
-    filter_horizontal = ('modulos_contratados',)
+    # Selector de doble lista para marcar los módulos del plan y los puntos de IA.
+    filter_horizontal = ('modulos_contratados', 'puntos_ia_habilitados')
     fieldsets = (
         ('Información Básica', {
             'fields': ('nombre', 'nit', 'direccion', 'telefono', 'correo_electronico', 'logo', 'eslogan')
@@ -153,6 +154,15 @@ class InstitucionEducativaAdmin(SuperuserOnlyAdminMixin, admin.ModelAdmin):
                 'ia_tope_mensual_cop',
                 'ia_bloquear_al_superar',
             ),
+        }),
+        ('Inteligencia Artificial — Dónde se puede usar', {
+            'classes': ('collapse',),
+            'description': (
+                'Marca los puntos de la plataforma donde la IA (Gemini/Claude) de esta '
+                'institución puede consumirse, ej. dejar SOLO Halu Sentinel marcado. Si '
+                'dejas el checklist vacío, la IA queda disponible en todos los puntos.'
+            ),
+            'fields': ('puntos_ia_habilitados',),
         }),
         # --- FIN DEL NUEVO FIELDSET ---
     )
@@ -431,6 +441,23 @@ class ModuloPlataformaAdmin(SuperuserOnlyAdminMixin, admin.ModelAdmin):
         if obj is None:
             return {}
         return {'codigo': ('nombre',)}
+
+
+class PuntoConsumoIAAdmin(SuperuserOnlyAdminMixin, admin.ModelAdmin):
+    """Catálogo GLOBAL de puntos donde la plataforma puede consumir IA (solo el
+    propietario). Agregar uno nuevo aquí lo hace elegible de inmediato en el
+    checklist «Dónde se puede usar la IA» de cada institución."""
+    list_display = ('nombre', 'codigo', 'orden', 'n_instituciones')
+    list_editable = ('orden',)
+    search_fields = ('nombre', 'codigo')
+    ordering = ('orden', 'nombre')
+
+    @admin.display(description='Colegios con este punto habilitado')
+    def n_instituciones(self, obj):
+        return obj.instituciones.count()
+
+
+admin.site.register(PuntoConsumoIA, PuntoConsumoIAAdmin)
 
 
 class ReciboRecaudoBancarioAdmin(InstitucionScopedAdminMixin, admin.ModelAdmin):

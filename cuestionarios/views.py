@@ -991,6 +991,11 @@ class GenerarPreguntasIAView(APIView):
             _ok_ia, _msg_ia = _ia_gate.puede_usar_ia(cuestionario.institucion)
             if not _ok_ia:
                 return JsonResponse({'status': 'error', 'message': _msg_ia}, status=200)
+            _ok_punto, _msg_punto = _ia_gate.puede_consumir_en(
+                cuestionario.institucion, _ia_gate.PUNTO_CUESTIONARIOS_GENERAR_PREGUNTAS,
+            )
+            if not _ok_punto:
+                return JsonResponse({'status': 'error', 'message': _msg_punto}, status=200)
             data = request.data
             logger.debug("GenerarPreguntasIA datos keys=%s", list(data.keys()) if hasattr(data, "keys") else type(data))
 
@@ -1101,6 +1106,11 @@ class SugerirCalificacionIAView(APIView):
             _ok_ia, _msg_ia = _ia_gate.puede_usar_ia(institucion)
             if not _ok_ia:
                 return JsonResponse({'status': 'error', 'message': _msg_ia}, status=200)
+            _ok_punto, _msg_punto = _ia_gate.puede_consumir_en(
+                institucion, _ia_gate.PUNTO_CUESTIONARIOS_SUGERIR_CALIFICACION,
+            )
+            if not _ok_punto:
+                return JsonResponse({'status': 'error', 'message': _msg_punto}, status=200)
 
             # --- Construcción del Prompt ---
             prompt = f"""
@@ -1158,6 +1168,7 @@ class SugerirCalificacionIAView(APIView):
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_POST
 from .ia_accesibilidad import simplificar_texto, describir_imagen, describir_imagen_detallada
+from finanzas import ia as _ia_gate_cuestionarios
 
 
 def _institucion_de_pregunta(pregunta):
@@ -1204,7 +1215,9 @@ def simplificar_enunciado_ia(request, pregunta_pk):
         import re as _re
         texto_fuente = _re.sub(r'\[\[.*?\]\]', '____', texto_fuente)
 
-    ok, resultado = simplificar_texto(institucion, texto_fuente)
+    ok, resultado = simplificar_texto(
+        institucion, texto_fuente, punto=_ia_gate_cuestionarios.PUNTO_CUESTIONARIOS_LECTURA_FACIL,
+    )
     if ok:
         pregunta.enunciado_simple = resultado
         pregunta.save(update_fields=['enunciado_simple'])
@@ -1230,7 +1243,9 @@ def generar_alt_cuestionario_ia(request, cuestionario_pk):
     for p in cuestionario.preguntas.all():
         if not p.imagen or p.imagen_alt:
             continue
-        ok, resultado = describir_imagen(institucion, p.imagen)
+        ok, resultado = describir_imagen(
+            institucion, p.imagen, punto=_ia_gate_cuestionarios.PUNTO_CUESTIONARIOS_ALT_IMAGEN,
+        )
         if ok:
             p.imagen_alt = resultado
             p.save(update_fields=['imagen_alt'])
@@ -1270,7 +1285,9 @@ def generar_audiodescripcion_cuestionario_ia(request, cuestionario_pk):
     for p in cuestionario.preguntas.all():
         if not p.imagen or p.imagen_descripcion:
             continue
-        ok, resultado = describir_imagen_detallada(institucion, p.imagen)
+        ok, resultado = describir_imagen_detallada(
+            institucion, p.imagen, punto=_ia_gate_cuestionarios.PUNTO_CUESTIONARIOS_AUDIODESCRIPCION,
+        )
         if ok:
             p.imagen_descripcion = resultado
             p.save(update_fields=['imagen_descripcion'])
@@ -1320,7 +1337,9 @@ def generar_transcripcion_cuestionario_ia(request, cuestionario_pk):
             fallidas += 1
             ultimo_error = 'No se pudo leer el audio.'
             continue
-        ok, resultado = _ia.transcribir_audio(institucion, data, mime)
+        ok, resultado = _ia.transcribir_audio(
+            institucion, data, mime, punto=_ia.PUNTO_CUESTIONARIOS_TRANSCRIPCION_AUDIO,
+        )
         if ok:
             p.audio_transcripcion = resultado
             p.save(update_fields=['audio_transcripcion'])

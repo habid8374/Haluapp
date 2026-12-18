@@ -2172,7 +2172,9 @@ def generar_transcripcion_deber(request, deber_pk):
     except Exception:
         return JsonResponse({'ok': False, 'message': _("No se pudo leer el audio.")}, status=200)
 
-    ok, resultado = _ia.transcribir_audio(deber.institucion, data, mime)
+    ok, resultado = _ia.transcribir_audio(
+        deber.institucion, data, mime, punto=_ia.PUNTO_DEBERES_TRANSCRIPCION_AUDIO,
+    )
     if ok:
         deber.audio_transcripcion = resultado
         deber.save(update_fields=['audio_transcripcion'])
@@ -2194,7 +2196,9 @@ def simplificar_descripcion_deber(request, deber_pk):
     if deber.descripcion_simple:
         return JsonResponse({'ok': True, 'texto': deber.descripcion_simple, 'cache': True})
 
-    ok, resultado = _ia.simplificar_texto(deber.institucion, deber.descripcion)
+    ok, resultado = _ia.simplificar_texto(
+        deber.institucion, deber.descripcion, punto=_ia.PUNTO_DEBERES_LECTURA_FACIL,
+    )
     if ok:
         deber.descripcion_simple = resultado
         deber.save(update_fields=['descripcion_simple'])
@@ -2235,7 +2239,9 @@ def simplificar_observacion_boletin(request, observacion_pk):
     if obj.observacion_simple:
         return JsonResponse({'ok': True, 'texto': obj.observacion_simple, 'cache': True})
 
-    ok, resultado = _ia.simplificar_texto(obj.institucion, obj.observacion)
+    ok, resultado = _ia.simplificar_texto(
+        obj.institucion, obj.observacion, punto=_ia.PUNTO_BOLETIN_LECTURA_FACIL,
+    )
     if ok:
         obj.observacion_simple = resultado
         obj.save(update_fields=['observacion_simple'])
@@ -9449,7 +9455,9 @@ def detalle_caso_convivencia(request, pk):
                 f"Caso: \"{hechos}\""
             )
             try:
-                ok, texto = _ia.generar_texto(caso.institucion, prompt)
+                ok, texto = _ia.generar_texto(
+                    caso.institucion, prompt, punto=_ia.PUNTO_HALU_SENTINEL_CONVIVENCIA,
+                )
                 if ok and texto.strip():
                     caso.protocolo_ia = texto.strip()
                     caso.save(update_fields=['protocolo_ia'])

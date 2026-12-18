@@ -208,7 +208,10 @@ def generar_proyecto_steam_ia(request):
 
     from finanzas import ia as _ia
     try:
-        ok, texto = _ia.generar_texto(institucion, prompt, json=True)
+        ok, texto = _ia.generar_texto(
+            institucion, prompt, json=True,
+            punto=_ia.PUNTO_HALU_STEAM_GENERAR_PROYECTO,
+        )
     except Exception as exc:
         return JsonResponse({'error': str(exc)}, status=500)
 

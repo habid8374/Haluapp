@@ -39,11 +39,11 @@ _PROMPT_DESCRIPCION_LARGA = (
 )
 
 
-def simplificar_texto(institucion, texto):
+def simplificar_texto(institucion, texto, punto=None):
     texto = (texto or '').strip()
     if not texto:
         return (False, "No hay texto para simplificar.")
-    return _ia.generar_texto(institucion, _PROMPT_SIMPLE.format(texto=texto))
+    return _ia.generar_texto(institucion, _PROMPT_SIMPLE.format(texto=texto), punto=punto)
 
 
 def _leer_imagen(imagen):
@@ -53,7 +53,7 @@ def _leer_imagen(imagen):
     return data, mime
 
 
-def describir_imagen(institucion, imagen):
+def describir_imagen(institucion, imagen, punto=None):
     """`imagen` es un FieldFile (pregunta.imagen). Devuelve (ok, alt) — texto
     alternativo breve para lectores de pantalla."""
     if not imagen:
@@ -63,10 +63,10 @@ def describir_imagen(institucion, imagen):
     except Exception as exc:
         logger.warning("No se pudo leer la imagen: %s", exc)
         return (False, "No se pudo leer la imagen.")
-    return _ia.generar_desde_imagen(institucion, data, mime, _PROMPT_ALT)
+    return _ia.generar_desde_imagen(institucion, data, mime, _PROMPT_ALT, punto=punto)
 
 
-def describir_imagen_detallada(institucion, imagen):
+def describir_imagen_detallada(institucion, imagen, punto=None):
     """Audio-descripción DETALLADA de la imagen (para un estudiante que no la ve).
     Más larga que el alt. Devuelve (ok, descripcion)."""
     if not imagen:
@@ -76,4 +76,4 @@ def describir_imagen_detallada(institucion, imagen):
     except Exception as exc:
         logger.warning("No se pudo leer la imagen: %s", exc)
         return (False, "No se pudo leer la imagen.")
-    return _ia.generar_desde_imagen(institucion, data, mime, _PROMPT_DESCRIPCION_LARGA)
+    return _ia.generar_desde_imagen(institucion, data, mime, _PROMPT_DESCRIPCION_LARGA, punto=punto)

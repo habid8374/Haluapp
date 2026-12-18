@@ -586,7 +586,10 @@ def generar_contenido_planeacion_task(self, planeacion_id):
         Asegúrate de que la lista "clases" contenga exactamente {planeacion.duracion_clases} objetos.
         """
 
-        response = _ia_gate.gemini_generate(planeacion.curso.institucion, 'gemini-2.0-flash', prompt)
+        response = _ia_gate.gemini_generate(
+            planeacion.curso.institucion, 'gemini-2.0-flash', prompt,
+            punto=_ia_gate.PUNTO_PLANIFICADOR_CLASES_DOCENTE,
+        )
 
         # Tu lógica de limpieza es excelente, la mantenemos
         raw_text = response.text.strip() if hasattr(response, "text") and response.text else ""
@@ -684,7 +687,10 @@ def analizar_propuesta_candidato_task(self, candidato_id):
         La respuesta debe ser solo el texto del análisis, sin títulos ni formato adicional.
         """
 
-        response = _ia_gate.gemini_generate(candidato.eleccion.institucion, 'gemini-2.5-pro', prompt)
+        response = _ia_gate.gemini_generate(
+            candidato.eleccion.institucion, 'gemini-2.5-pro', prompt,
+            punto=_ia_gate.PUNTO_ANALISIS_CANDIDATOS_ELECTORALES,
+        )
 
         if not response.parts:
             feedback = getattr(response, 'prompt_feedback', 'Razón desconocida.')
@@ -767,6 +773,7 @@ def analizar_comportamiento_task(user_id):
             response = _ia_gate.gemini_generate(
                 institucion, 'gemini-2.0-flash', prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json"),
+                punto=_ia_gate.PUNTO_ANALISIS_BIENESTAR_COMPORTAMIENTO,
             )
             json_text = response.text.strip().replace("```json", "").replace("```", "")
             analisis_data = json.loads(json_text)
@@ -856,7 +863,10 @@ def generar_propuesta_horario_task(periodo_pk, institucion_id, grado_pk): # <-- 
         if not api_key:
             return {'status': 'FAILURE', 'error': 'La institución no tiene configurada google_api_key (Gemini).'}
 
-        response = _ia_gate.gemini_generate(institucion_obj, 'gemini-2.0-flash', prompt)
+        response = _ia_gate.gemini_generate(
+            institucion_obj, 'gemini-2.0-flash', prompt,
+            punto=_ia_gate.PUNTO_OPTIMIZADOR_HORARIOS,
+        )
 
         json_text = response.text
         match = re.search(r'\[.*\]', json_text, re.DOTALL)
@@ -951,7 +961,10 @@ def analizar_plagio_tarea_task(entrega_id):
             ---
             """
             
-            response = _ia_gate.gemini_generate(entrega_actual.deber.institucion, 'gemini-2.0-flash', prompt)
+            response = _ia_gate.gemini_generate(
+                entrega_actual.deber.institucion, 'gemini-2.0-flash', prompt,
+                punto=_ia_gate.PUNTO_DETECCION_PLAGIO_ENTREGAS,
+            )
             json_text = response.text.strip().replace("```json", "").replace("```", "")
             resultado = json.loads(json_text)
 
@@ -1203,7 +1216,10 @@ def generar_alertas_piar_task():
                 "sugiriendo una reunión de seguimiento interdisciplinario. Tono profesional y constructivo, "
                 "nunca alarmista."
             )
-            response = _ia_gate.gemini_generate(institucion, 'gemini-2.0-flash', prompt)
+            response = _ia_gate.gemini_generate(
+                institucion, 'gemini-2.0-flash', prompt,
+                punto=_ia_gate.PUNTO_PIAR_ALERTAS_TEMPRANAS,
+            )
             consejo_ia = _sanitize_ai(response.text)
         except Exception:
             consejo_ia = ""  # sin clave configurada o error de IA: se omite, no se rompe el flujo
@@ -1306,7 +1322,10 @@ def sugerir_material_de_refuerzo_task(calificacion_id):
             "Genera un consejo corto en español (máximo 150 palabras) con 2 o 3 pasos de estudio concretos y accionables. "
             "El tono debe ser alentador, nunca regañes."
         )
-        response = _ia_gate.gemini_generate(institucion, 'gemini-2.0-flash', prompt)
+        response = _ia_gate.gemini_generate(
+            institucion, 'gemini-2.0-flash', prompt,
+            punto=_ia_gate.PUNTO_REFUERZO_NOTAS_BAJAS,
+        )
         consejo_ia = _sanitize_ai(response.text)
     except Exception as e:
         logger.error("Error al generar consejo de IA (task) para calificación %s: %s", calificacion_id, e)
@@ -1460,7 +1479,10 @@ def analizar_observacion_convivencia_task(self, anotacion_id):
 
         Anotación: "{anotacion.descripcion}"
         """
-        ok, texto = _ia_gate.generar_texto(anotacion.institucion, prompt, json=True)
+        ok, texto = _ia_gate.generar_texto(
+            anotacion.institucion, prompt, json=True,
+            punto=_ia_gate.PUNTO_HALU_SENTINEL_CONVIVENCIA,
+        )
         if not ok:
             raise RuntimeError(texto)
         ai_data = json.loads(texto)
