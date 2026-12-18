@@ -99,6 +99,35 @@ class ModuloPlataforma(models.Model):
         return result
 
 
+class PuntoConsumoIA(models.Model):
+    """Catálogo de «puntos» del código donde la plataforma puede consumir la IA
+    (Gemini/Claude) de una institución: Halu Sentinel, el planificador de clases,
+    el resumen de boletín, etc. Cada institución elige cuáles tiene habilitados
+    mediante el M2M `InstitucionEducativa.puntos_ia_habilitados`.
+
+    Es un catálogo GLOBAL de plataforma (sin institución): solo lo administra el
+    propietario/superusuario. Agregar un punto nuevo es crear una fila aquí — no
+    requiere migración. Si una institución no tiene NINGUNA fila marcada (nunca
+    configuró el checklist), se asume que la IA puede usarse en todos los puntos
+    (compatibilidad con instituciones que ya la usaban antes de este control)."""
+    codigo = models.SlugField(
+        max_length=60, unique=True,
+        verbose_name="Código",
+        help_text="Identificador interno del punto, ej. 'halu_sentinel_convivencia' (sin espacios).",
+    )
+    nombre = models.CharField(max_length=120, verbose_name="Nombre visible")
+    descripcion = models.CharField(max_length=255, blank=True, verbose_name="Descripción")
+    orden = models.PositiveSmallIntegerField(default=100, verbose_name="Orden")
+
+    class Meta:
+        verbose_name = "Punto de consumo de IA"
+        verbose_name_plural = "Puntos de consumo de IA"
+        ordering = ['orden', 'nombre']
+
+    def __str__(self):
+        return self.nombre
+
+
 class InstitucionEducativa(models.Model):
 
     nombre = models.CharField(max_length=100, verbose_name="Nombre de la Institución Educativa")
@@ -179,6 +208,18 @@ class InstitucionEducativa(models.Model):
             "Marca los módulos que este colegio compró en su plan. Los módulos "
             "que NO estén marcados se ocultan del menú y se bloquean para los "
             "usuarios de esta institución (el superusuario siempre los ve)."
+        ),
+    )
+    puntos_ia_habilitados = models.ManyToManyField(
+        'PuntoConsumoIA',
+        blank=True,
+        related_name='instituciones',
+        verbose_name="Dónde se puede usar la IA",
+        help_text=(
+            "Marca los puntos de la plataforma donde la IA (Gemini/Claude) puede "
+            "consumir la API key de esta institución, ej. solo en Halu Sentinel. "
+            "Si no marcas ninguno, la IA queda disponible en todos los puntos "
+            "(comportamiento por defecto)."
         ),
     )
     IDIOMA_CHOICES = [

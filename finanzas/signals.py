@@ -6,7 +6,7 @@ from django.core.mail import send_mail, get_connection
 from django.template.loader import render_to_string
 import logging
 
-from .models import PagoRegistrado, InstitucionEducativa, ModuloPlataforma
+from .models import PagoRegistrado, InstitucionEducativa, ModuloPlataforma, PuntoConsumoIA
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,25 @@ def asignar_modulos_por_defecto(sender, instance, created, **kwargs):
             instance.modulos_contratados.add(*activos)
     except Exception:
         logger.exception("No se pudieron asignar módulos por defecto a la institución %s", instance.pk)
+
+
+@receiver(post_save, sender=InstitucionEducativa)
+def asignar_puntos_ia_por_defecto(sender, instance, created, **kwargs):
+    """Al CREAR una institución nueva se le marcan TODOS los puntos de consumo
+    de IA como habilitados por defecto (modelo opt-out: desde Configuración se
+    DESMARCAN los puntos donde no se quiere que se use, ej. dejar solo Halu
+    Sentinel). Idempotente: solo actúa al crear y solo si el checklist está
+    vacío."""
+    if not created:
+        return
+    try:
+        if instance.puntos_ia_habilitados.exists():
+            return
+        puntos = list(PuntoConsumoIA.objects.all())
+        if puntos:
+            instance.puntos_ia_habilitados.add(*puntos)
+    except Exception:
+        logger.exception("No se pudieron asignar puntos de IA por defecto a la institución %s", instance.pk)
 
 
 @receiver(post_save, sender=PagoRegistrado)

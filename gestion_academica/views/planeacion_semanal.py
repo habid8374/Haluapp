@@ -1256,7 +1256,10 @@ Responde ÚNICAMENTE con JSON válido, sin markdown ni explicaciones:
     try:
         from finanzas import ia as _ia_gate
         try:
-            response = _ia_gate.gemini_generate(institucion, 'gemini-2.0-flash', prompt)
+            response = _ia_gate.gemini_generate(
+                institucion, 'gemini-2.0-flash', prompt,
+                punto=_ia_gate.PUNTO_MALLA_INDICADORES_IA,
+            )
         except _ia_gate.IATopeSuperado as _e:
             return JsonResponse({'error': str(_e)}, status=200)
         text = response.text.strip()
@@ -1358,7 +1361,10 @@ El campo "indice" es 0-based. Usa solo los valores: "bajo", "basico", "alto", "s
     try:
         from finanzas import ia as _ia_gate
         try:
-            response = _ia_gate.gemini_generate(institucion, 'gemini-2.0-flash', prompt)
+            response = _ia_gate.gemini_generate(
+                institucion, 'gemini-2.0-flash', prompt,
+                punto=_ia_gate.PUNTO_MALLA_SUGERIR_EVIDENCIAS,
+            )
         except _ia_gate.IATopeSuperado as _e:
             return JsonResponse({'error': str(_e)}, status=200)
         text = response.text.strip()

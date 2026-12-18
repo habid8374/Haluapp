@@ -118,8 +118,62 @@ _PRECIOS_USD = {
 _TRM_COP = Decimal('4000')  # TRM aproximada USD→COP (ajustable).
 
 
+# Códigos del catálogo `PuntoConsumoIA` (finanzas/models.py). Un identificador
+# por cada punto del código que consume IA, para que cada institución elija
+# dónde puede usarse su API key desde el checklist de Configuración.
+PUNTO_HALU_SENTINEL_CONVIVENCIA = 'halu_sentinel_convivencia'
+PUNTO_REFUERZO_NOTAS_BAJAS = 'refuerzo_notas_bajas'
+PUNTO_ASISTENTE_HALU_CHAT = 'asistente_halu_chat'
+PUNTO_PLANIFICADOR_CLASES_DOCENTE = 'planificador_clases_docente'
+PUNTO_RESUMEN_BOLETIN_ESTUDIANTE = 'resumen_boletin_estudiante'
+PUNTO_TRADUCCION_NOMBRES_MATERIA = 'traduccion_nombres_materia'
+PUNTO_OPTIMIZADOR_HORARIOS = 'optimizador_horarios'
+PUNTO_ANALISIS_BIENESTAR_COMPORTAMIENTO = 'analisis_bienestar_comportamiento'
+PUNTO_DETECCION_PLAGIO_ENTREGAS = 'deteccion_plagio_entregas'
+PUNTO_ANALISIS_CANDIDATOS_ELECTORALES = 'analisis_candidatos_electorales'
+PUNTO_PIAR_ALERTAS_TEMPRANAS = 'piar_alertas_tempranas'
+PUNTO_DEBERES_TRANSCRIPCION_AUDIO = 'deberes_transcripcion_audio'
+PUNTO_DEBERES_LECTURA_FACIL = 'deberes_lectura_facil'
+PUNTO_BOLETIN_LECTURA_FACIL = 'boletin_lectura_facil'
+PUNTO_HALU_STEAM_GENERAR_PROYECTO = 'halu_steam_generar_proyecto'
+PUNTO_MALLA_INDICADORES_IA = 'malla_indicadores_ia'
+PUNTO_MALLA_SUGERIR_EVIDENCIAS = 'malla_sugerir_evidencias'
+PUNTO_HALU_MATH_GENERAR_EJERCICIOS = 'halu_math_generar_ejercicios'
+PUNTO_CUESTIONARIOS_GENERAR_PREGUNTAS = 'cuestionarios_generar_preguntas'
+PUNTO_CUESTIONARIOS_SUGERIR_CALIFICACION = 'cuestionarios_sugerir_calificacion'
+PUNTO_CUESTIONARIOS_LECTURA_FACIL = 'cuestionarios_lectura_facil'
+PUNTO_CUESTIONARIOS_ALT_IMAGEN = 'cuestionarios_alt_imagen'
+PUNTO_CUESTIONARIOS_AUDIODESCRIPCION = 'cuestionarios_audiodescripcion'
+PUNTO_CUESTIONARIOS_TRANSCRIPCION_AUDIO = 'cuestionarios_transcripcion_audio'
+PUNTO_SIMULACROS_GENERAR_PREGUNTAS = 'simulacros_generar_preguntas'
+
+
+def puede_consumir_en(institucion, punto):
+    """(bool, mensaje). ¿Esta institución tiene habilitado el consumo de IA en
+    este `punto` del catálogo `PuntoConsumoIA`? Si la institución nunca marcó
+    ningún punto (checklist vacío), se asume habilitada en todos — así no se
+    rompe para las instituciones que ya usaban la IA antes de este control."""
+    if institucion is None:
+        return False, "No hay institución asociada."
+    if not punto:
+        return True, ''
+    habilitados = institucion.puntos_ia_habilitados
+    if not habilitados.exists():
+        return True, ''
+    if not habilitados.filter(codigo=punto).exists():
+        return False, "Esta institución no tiene habilitado el uso de IA para esta función."
+    return True, ''
+
+
 class IATopeSuperado(Exception):
     """Se lanza cuando la institución alcanzó su tope de IA del mes (bloqueo suave)."""
+
+
+class IANoHabilitadaEnPunto(IATopeSuperado):
+    """Se lanza cuando la institución no habilitó el consumo de IA en este punto
+    específico del checklist. Hereda de `IATopeSuperado` para que el código que
+    ya atrapa esa excepción (y muestra `str(exc)` al usuario) siga funcionando
+    sin cambios."""
 
 
 def _mes_actual():
@@ -192,10 +246,12 @@ def resumen_mes(institucion):
     }
 
 
-def gemini_generate(institucion, model, contents, config=None):
+def gemini_generate(institucion, model, contents, config=None, punto=None):
     """Envoltura ÚNICA para llamar a Gemini con tope + medición.
 
     - Revisa el tope: si se superó (y está el bloqueo), lanza `IATopeSuperado`.
+    - Revisa el checklist de `punto` (uno de los PUNTO_* de este módulo): si la
+      institución no lo tiene habilitado, lanza `IANoHabilitadaEnPunto`.
     - Llama a `generate_content` con el modelo/config dados.
     - Registra el consumo (tokens + costo estimado).
     - Devuelve el objeto `response` (para no cambiar el código que lee `.text`).
@@ -205,6 +261,9 @@ def gemini_generate(institucion, model, contents, config=None):
     ok, msg = puede_usar_ia(institucion)
     if not ok:
         raise IATopeSuperado(msg)
+    ok, msg = puede_consumir_en(institucion, punto)
+    if not ok:
+        raise IANoHabilitadaEnPunto(msg)
     from google import genai
     model = _norm_modelo(model)  # remapea modelos descontinuados (evita 404)
     api_key = _google_api_key(institucion)
@@ -218,10 +277,13 @@ def gemini_generate(institucion, model, contents, config=None):
     return resp
 
 
-def generar_texto(institucion, prompt, json=False):
+def generar_texto(institucion, prompt, json=False, punto=None):
     """Genera texto con IA (Gemini principal, Claude Haiku respaldo). Aplica tope y
     registra consumo. Devuelve (ok, texto_o_mensaje)."""
     ok, msg = puede_usar_ia(institucion)
+    if not ok:
+        return False, msg
+    ok, msg = puede_consumir_en(institucion, punto)
     if not ok:
         return False, msg
 
@@ -272,20 +334,24 @@ _PROMPT_LECTURA_FACIL = (
 )
 
 
-def simplificar_texto(institucion, texto):
+def simplificar_texto(institucion, texto, punto=None):
     """Reescribe un texto en 'lectura fácil' con IA (apoyo a la comprensión).
     Aplica el tope de IA de la institución y registra el consumo. Devuelve
-    (ok, texto_o_mensaje). Punto único usado por cuestionarios, deberes y boletín."""
+    (ok, texto_o_mensaje). Usado por cuestionarios, deberes y boletín, cada uno
+    con su propio `punto` del checklist."""
     texto = (texto or '').strip()
     if not texto:
         return False, "No hay texto para simplificar."
-    return generar_texto(institucion, _PROMPT_LECTURA_FACIL.format(texto=texto))
+    return generar_texto(institucion, _PROMPT_LECTURA_FACIL.format(texto=texto), punto=punto)
 
 
-def generar_desde_imagen(institucion, data, mime, prompt):
+def generar_desde_imagen(institucion, data, mime, prompt, punto=None):
     """Describe/analiza una imagen con Gemini (visión). Aplica tope y registra
     consumo. Devuelve (ok, texto_o_mensaje)."""
     ok, msg = puede_usar_ia(institucion)
+    if not ok:
+        return False, msg
+    ok, msg = puede_consumir_en(institucion, punto)
     if not ok:
         return False, msg
     gkey = _google_api_key(institucion)
@@ -318,7 +384,7 @@ _PROMPT_TRANSCRIBIR = (
 )
 
 
-def transcribir_audio(institucion, data, mime, prompt=None):
+def transcribir_audio(institucion, data, mime, prompt=None, punto=None):
     """Transcribe un audio a texto con Gemini (subtítulos/accesibilidad auditiva).
     Aplica el tope de IA y registra el consumo. Devuelve (ok, texto_o_mensaje).
 
@@ -326,6 +392,9 @@ def transcribir_audio(institucion, data, mime, prompt=None):
     Usa exclusivamente la credencial Gemini de LA institución (regla multi-tenant).
     """
     ok, msg = puede_usar_ia(institucion)
+    if not ok:
+        return False, msg
+    ok, msg = puede_consumir_en(institucion, punto)
     if not ok:
         return False, msg
     gkey = _google_api_key(institucion)
